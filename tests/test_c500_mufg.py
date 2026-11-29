@@ -151,6 +151,8 @@ def test_real_collector_to_native_ledger_via_c500_daily_entry_point(tmp_path, mo
         got = advance(book)
         advance(daily_book)
         assert read(daily_folder / "close.json") == daily_close
+        assert got["capital_allocation"]["operating_cap"] == 8_500_000
+        assert got["capital_allocation"]["operating_capital"] == got["nav"]
         assert got["execution_model"] == board.MODEL
         assert got["last_broker_session"] == DAY
         assert got["broker_symbols_requested"] == got["broker_symbols_observed"] == 1

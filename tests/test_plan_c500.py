@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -53,6 +54,27 @@ def test_pre_rank_budget_then_fix_five_including_held_and_ties():
     ranked[2]["sector33_code"] = "3650"
     c.reserve(ranked, held, {"70000"}, 225000)
     assert ranked[2]["status"] == "cash"
+
+
+@pytest.mark.parametrize(
+    ("nav", "cash", "operating", "available"),
+    [
+        (5_000_000, 5_000_000, 5_000_000, 5_000_000),
+        (8_500_000, 800_000, 8_500_000, 800_000),
+        (9_000_000, 800_000, 8_500_000, 300_000),
+        (8_700_000, 800_000, 8_500_000, 600_000),
+        (8_400_000, 800_000, 8_400_000, 800_000),
+        (9_000_000, 200_000, 8_500_000, 0),
+    ],
+)
+def test_excess_stays_available_after_losses(nav, cash, operating, available):
+    assert c.capital_allocation(nav, cash) == dict(
+        operating_cap=8_500_000,
+        reuse_excess=True,
+        operating_capital=operating,
+        excess_equity=nav - operating,
+        available_for_buys=available,
+    )
 
 
 def test_topix_exact_window_strict_equality_and_missing_session(tmp_path, monkeypatch):
@@ -122,6 +144,16 @@ def test_bullish_order_to_native_fills_and_sector_survives_next_close(tmp_path):
     detail = policy.complete(runner, native, orders, True, set(), history)
     assert [(x["status"], x["rank"]) for x in detail["ranked"]] == [("reserved", 1)]
     assert native["cash"] == capital and native["pending_orders"][0]["remaining_shares"] == 200
+    # Above the cap the whole order, including its fee, must fit the remaining room.
+    for cash, status in [(804_300, "cash"), (804_400, "reserved")]:
+        morning = deepcopy(native)
+        morning.update(cash=cash, pending_orders=[])
+        policy.account = dict(account, nav=9_000_000, cash=cash)
+        capped = policy.complete(runner, morning, [], True, set(), history)
+        assert capped["target_budget"] == 382_500
+        assert capped["capital_allocation"]["available_for_buys"] == cash - 500_000
+        assert capped["ranked"][0]["shares"] == 300
+        assert capped["ranked"][0]["status"] == status
     decision = dict(target=target, orders=orders, picks=detail["ranked"], native=native)
     result = v21.simulate(
         project,

@@ -138,6 +138,7 @@ def brief_status(report):
         "broker_symbols_observed",
         "regime_reason",
         "target_budget",
+        "capital_allocation",
         "candidate_count",
         "order_count",
         "morning_recovery",

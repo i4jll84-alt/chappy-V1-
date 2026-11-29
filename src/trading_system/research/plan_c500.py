@@ -13,6 +13,22 @@ from . import c500_mufg, plan_b_v21
 from .swing_forward import read
 
 VERSION = "c500-topix25-sector3-v1"
+OPERATING_CAP = 8_500_000
+
+
+def capital_allocation(nav, cash):
+    """Allocate from the previous close; excess equity stays in the same paper account."""
+    operating = min(max(0.0, nav), OPERATING_CAP)
+    excess = max(0.0, nav - operating)
+    return dict(
+        operating_cap=OPERATING_CAP,
+        reuse_excess=True,
+        operating_capital=operating,
+        excess_equity=excess,
+        available_for_buys=max(0.0, cash - excess),
+    )
+
+
 # JPX 33-sector codes; 9999 and unclassified instruments cannot consume a sector slot.
 SECTORS = frozenset(
     "0050 1050 2050 3050 3100 3150 3200 3250 3300 3350 3400 3450 3500 3550 3600 3650 "
@@ -205,7 +221,8 @@ class C500Entries:
             reason = "TOPIX終値が25日単純移動平均以下"
         elif not credit_ready:
             reason = "日証金の期限内照合が未完了"
-        budget = min(self.account["nav"] * 0.045, 400_000)
+        allocation = capital_allocation(self.account["nav"], self.account["cash"])
+        budget = min(allocation["operating_capital"] * 0.045, 400_000)
         ranked = []
         if credit_ready:
             if target in state["closed_new_order_dates"] or target in state["synced_dates"]:
@@ -235,7 +252,8 @@ class C500Entries:
                 for row in ranked:
                     row["status"] = "market_closed"
             else:
-                reserve(ranked, state["positions"], exits, state["cash"])
+                available = min(allocation["available_for_buys"], state["cash"])
+                reserve(ranked, state["positions"], exits, available)
         for c in ranked:
             if c["status"] != "reserved":
                 continue
@@ -272,7 +290,13 @@ class C500Entries:
                     "rank": c["rank"],
                 }
             )
-        return dict(regime=self.gate, target_budget=budget, ranked=ranked, no_buy_reason=reason)
+        return dict(
+            regime=self.gate,
+            target_budget=budget,
+            capital_allocation=allocation,
+            ranked=ranked,
+            no_buy_reason=reason,
+        )
 
 
 def account_options(plan):
@@ -280,7 +304,7 @@ def account_options(plan):
 
 
 def advance(project, book, *, start, capital, now, broker=None):
-    return plan_b_v21.advance(
+    summary = plan_b_v21.advance(
         project,
         book,
         start=start,
@@ -289,3 +313,5 @@ def advance(project, book, *, start, capital, now, broker=None):
         entry_profile=C500Entries,
         broker=broker,
     )
+    summary["capital_allocation"] = capital_allocation(summary["nav"], summary["cash"])
+    return summary
