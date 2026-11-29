@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from . import a0_5_inputs as saved
-from . import plan_b_v21
+from . import c500_mufg, plan_b_v21
 from .swing_forward import read
 
 VERSION = "c500-topix25-sector3-v1"
@@ -158,6 +158,7 @@ def reserve(ranked, positions, exits, cash):
 
 class C500Entries:
     version = VERSION
+    broker = c500_mufg
 
     def __init__(self, project, account, window, target, now):
         self.account, self.window, self.target = account, window, target
@@ -276,6 +277,7 @@ class C500Entries:
 
 
 def advance(project, book, *, start, capital, now):
-    return plan_b_v21.advance(
+    result = plan_b_v21.advance(
         project, book, start=start, capital=capital, now=now, entry_profile=C500Entries
     )
+    return dict(result, execution_model=c500_mufg.MODEL)

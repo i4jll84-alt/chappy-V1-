@@ -39,6 +39,11 @@ class Client:
             self._http.close()
         self._http = None
 
+    def set_board_symbols(self, symbols):
+        # Rebuild the restricted HTTP transport while keeping the current session token.
+        self.reconnect()
+        self._board_symbols = tuple(symbols)
+
     def read(self, code="7203"):
         if self.closed:
             raise ValueError("client_closed")

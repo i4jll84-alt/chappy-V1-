@@ -27,7 +27,7 @@ class ReadOnlyTransport(httpx.BaseTransport):
     def __init__(self, inner=None, *, board_symbols=("7203",)):
         symbols = tuple(board_symbols)
         if (
-            not 1 <= len(symbols) <= 31
+            not 1 <= len(symbols) <= 50
             or len(set(symbols)) != len(symbols)
             or any(
                 not isinstance(s, str) or not re.fullmatch(r"[0-9][A-Z0-9]{3}", s) for s in symbols

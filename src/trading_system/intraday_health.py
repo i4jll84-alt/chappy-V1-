@@ -122,7 +122,7 @@ def database_tail(path, broker):
     return rows
 
 
-def data_health(project, broker, moment):
+def data_health(project, broker, moment, *, target_symbols=31):
     path = project / "data" / FOLDERS[broker] / "research.sqlite"
     if not path.exists():
         return {"latest_id": None, "issues": ["no_saved_observations"]}
@@ -171,7 +171,7 @@ def data_health(project, broker, moment):
     result["latest_market_at"] = max(stamps, key=stamp) if stamps else None
     if not stamps or min(trading_age(x, moment) for x in stamps) > 300:
         result["issues"].append("market_data_stale")
-    if broker == "kabu_panel" and len(symbols) < 31:
+    if broker == "kabu_panel" and len(symbols) < target_symbols:
         result["issues"].append("board_cycle_incomplete")
     return result
 
@@ -207,7 +207,13 @@ def snapshot(project, moment=None, *, active=None):
                 if status.get("state") in {"failed", "needs_review", "not_started", "stopped"}:
                     item["issues"].append("collector_not_recording")
                 observed_at = moment + timedelta(seconds=time.monotonic() - started)
-                item["data"] = data_health(project, broker, observed_at)
+                if status.get("c500_capacity_omissions"):
+                    item["issues"].append("c500_board_capacity")
+                if status.get("research_panel_issue"):
+                    item["issues"].append("research_panel_unavailable")
+                item["data"] = data_health(
+                    project, broker, observed_at, target_symbols=item["target_symbols"]
+                )
                 item["issues"].extend(item["data"]["issues"])
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             item["issues"].append("inspection_unavailable")

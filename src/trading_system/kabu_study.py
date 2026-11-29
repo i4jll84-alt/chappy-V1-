@@ -13,6 +13,7 @@ from trading_system.brokers.locking import single_writer
 from trading_system.brokers.mufg_esmart.capture import password_prompt
 from trading_system.brokers.mufg_esmart.connection_check import BASE
 from trading_system.brokers.mufg_esmart.market_data import Client
+from trading_system.research.c500_mufg import capture_list
 from trading_system.research_panel import JST, PROJECT, number, panel_symbols
 from trading_system.rss_stop import can_start
 from trading_system.storage.store import atomic_write, canonical
@@ -159,6 +160,10 @@ def run(
     deadline = requested_day.replace(hour=16, minute=0, second=0, microsecond=0)
     prompt_timeout = time.monotonic() + 300
 
+    symbols = []
+    omitted = []
+    panel_issue = None
+
     def stopped():
         if (root / "STOP").exists():
             return "manual_stop"
@@ -174,7 +179,15 @@ def run(
         atomic_write(
             root / "status.json",
             canonical(
-                dict(state=state, reason=reason, updated_at=clock().isoformat(), **counts)
+                dict(
+                    state=state,
+                    reason=reason,
+                    updated_at=clock().isoformat(),
+                    c500_capacity_omissions=omitted,
+                    research_panel_issue=panel_issue,
+                    target_symbols=len(symbols),
+                    **counts,
+                )
             ).encode(),
             sharing_retries=50,
         )
@@ -212,13 +225,21 @@ def run(
             return "not_started"
         try:
             with single_writer(shared):
-                panel = panel_location(project / "data/rss-panel", requested_day.date())
-                config = json.loads((panel / "panel.json").read_bytes())
-                allowed = panel_symbols(config)
-                if config["version"] == 2:
-                    selection = json.loads((panel / "selection.json").read_bytes())
-                    allowed = ["7203.T", *[r["code"][:4] + ".T" for r in selection["selected"]]]
-                symbols = [s[:-2] for s in allowed]
+                day = requested_day.date().isoformat()
+                try:
+                    panel = panel_location(project / "data/rss-panel", requested_day.date())
+                    config = json.loads((panel / "panel.json").read_bytes())
+                    allowed = panel_symbols(config)
+                    if config["version"] == 2:
+                        selection = json.loads((panel / "selection.json").read_bytes())
+                        allowed = ["7203.T", *[r["code"][:4] + ".T" for r in selection["selected"]]]
+                    base = [s[:-2] for s in allowed]
+                except (OSError, ValueError, KeyError, TypeError):
+                    if not capture_list(project, day, [])[0]:
+                        raise
+                    base = []
+                    panel_issue = "research_panel_unavailable"
+                symbols, omitted, frozen = capture_list(project, day, base)
                 reason = wait_for_listener(0)
                 if reason:
                     status(
@@ -231,7 +252,9 @@ def run(
                 def prompt_stop():
                     return stopped() or (one_pass and time.monotonic() >= prompt_timeout)
 
-                password = prompt(prompt_stop, "研究用31銘柄の株価・板", one_pass=one_pass)
+                password = prompt(
+                    prompt_stop, "研究用・プランCの株価と板（取得専用）", one_pass=one_pass
+                )
                 if stopped() or not password:
                     status("stopped", stopped() or "prompt_cancelled")
                     return
@@ -251,6 +274,11 @@ def run(
                         current_symbols = set()
                         last_board_at = None
                         while not (reason := stopped()):
+                            if index == 0 and not frozen and not one_pass:
+                                revised, omitted, frozen = capture_list(project, day, base)
+                                if revised != symbols:
+                                    client.set_board_symbols(revised)
+                                    symbols = revised
                             code = (
                                 retry[0] if one_pass and reads >= len(symbols) else symbols[index]
                             )
@@ -278,6 +306,18 @@ def run(
                                 reason = wait_for_listener(reads)
                                 if reason:
                                     break
+                            if (
+                                quality == "registration_limit"
+                                and base
+                                and code not in base
+                                and not one_pass
+                            ):
+                                # A rejected extra symbol must not stop the shared panel.
+                                omitted.append(code)
+                                symbols.remove(code)
+                                index = 0
+                                status("recording", quality, board_reads=reads, last_symbol=code)
+                                continue
                             failures = 0 if record["outcome"] == "ok" else failures + 1
                             if (
                                 quality == "registration_limit"

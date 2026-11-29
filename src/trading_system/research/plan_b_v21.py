@@ -115,7 +115,7 @@ def prepare(project, scratch, prev, capital, window, target, now, stamp, *, entr
     )
 
 
-def simulate(project, scratch, decision, capital, bars, previous, stopped):
+def simulate(project, scratch, decision, capital, bars, previous, stopped, *, broker=None):
     day = decision["target"]
     runner = runtime.native_runner(project, scratch, capital, decision["native"])
     positions = {p["code5"]: p for p in decision["native"]["positions"]}
@@ -123,6 +123,7 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped):
         o["code5"]: o for o in decision["native"]["pending_orders"] if o["target_trade_date"] == day
     }
     rows = []
+    evidence = {}
     entries = {c: (p["entry_date"], p["entry_price"]) for c, p in positions.items()}
     marks = {}
 
@@ -168,6 +169,16 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped):
         if not (label.startswith("買い#") or label in ("売り(成行・寄付)", "保有継続(逆指値設定)")):
             continue
         b = bar_for(code)
+        if broker is not None:
+            atr = pending[code]["selection_atr14"] if label.startswith("買い#") else None
+            executions, evidence[code] = broker.order(
+                project, day, row, b, atr, runner.cfg.atr_mult
+            )
+            for side, px, qty, clock, oid in executions:
+                fill(code, side, px, qty, clock, oid)
+                if side == "BUY":
+                    entries[code] = (day, px)
+            continue
         if all(b.get(k) is None for k in ("O", "H", "L", "C")) and code not in positions:
             continue
         opening = price(b, "O")
@@ -246,7 +257,14 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped):
         if pos["code5"] in sectors:
             pos["sector33_code"] = sectors[pos["code5"]]
             account["positions"][pos["code5"]]["sector33_code"] = sectors[pos["code5"]]
-    return dict(native=native, account=account, trades=trades, fees=fees, modeled_executions=rows)
+    result = dict(native=native, account=account, trades=trades, fees=fees, modeled_executions=rows)
+    if broker is not None:
+        result.update(
+            execution_model=broker.MODEL,
+            execution_evidence=evidence,
+            broker_observations=broker.coverage(project, decision),
+        )
+    return result
 
 
 def advance(project, book, *, start, capital, now, entry_profile=None):
@@ -283,6 +301,13 @@ def advance(project, book, *, start, capital, now, entry_profile=None):
         while True:
             signal = prev["account"]["last_mark"]
             summary = dict(**prev["account"], next_signal=signal)
+            if "broker_observations" in prev:
+                samples = prev["broker_observations"]
+                summary["last_broker_session"] = prev["target"]
+                summary["broker_symbols_requested"] = len(samples)
+                summary["broker_symbols_observed"] = sum(
+                    1 for ref in samples.values() if ref and "sample_id" in ref
+                )
             if now < at(signal, "15:30"):
                 return dict(**summary, status="waiting_signal")
             try:
@@ -339,7 +364,16 @@ def advance(project, book, *, start, capital, now, entry_profile=None):
             except (ValueError, FileNotFoundError):
                 return dict(**summary, status="waiting_close_inputs")
             try:
-                result = simulate(project, scratch, decision, capital, bars, prev, bool(notice))
+                result = simulate(
+                    project,
+                    scratch,
+                    decision,
+                    capital,
+                    bars,
+                    prev,
+                    bool(notice),
+                    broker=getattr(entry_profile, "broker", None),
+                )
             except ValueError as exc:
                 return dict(**summary, status="needs_review", issue=str(exc))
             close = dict(

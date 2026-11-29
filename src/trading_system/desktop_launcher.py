@@ -22,7 +22,7 @@ NAMES = {
     "rakuten": "楽天 接続確認",
     "mufg_esmart": "カブコム 接続確認",
     "panel": "楽天・比較用研究取得",
-    "kabu_panel": "カブコム31銘柄研究",
+    "kabu_panel": "カブコム研究・プランC板取得",
 }
 ROOTS = {
     "rakuten": "rss-continuous",
@@ -233,7 +233,8 @@ def research_result(project, requested_ns=0, broker="panel"):
         if broker == "kabu_panel" or data["state"] == "not_started":
             detail = guidance or "停止。再開するには「証券データ取得」を押してください。"
             if reason == "one_pass_complete":
-                detail += f" 有効な板 {data.get('symbols_with_book', 0)}/31銘柄。"
+                total = data.get("target_symbols", 31)
+                detail += f" 有効な板 {data.get('symbols_with_book', 0)}/{total}銘柄。"
             return f"前回 {stamp:%m/%d %H:%M}：{detail}"
         total = data.get("target_symbols", 31)
         if data["state"] == "failed":

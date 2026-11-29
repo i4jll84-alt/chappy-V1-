@@ -117,6 +117,7 @@ def active_status(broker, data, now):
             return f"板の巡回更新待ち（前回 {stamp}）。kabuステーションの接続を確認してください。"
         if local.weekday() >= 5:
             return f"週末・板を巡回中（状態更新 {stamp}）。操作は不要です。"
+        total = data.get("target_symbols", 31)
         n = data.get("current_day_board_symbols")
         if n is None:
             # Older recorders only report the number of polls.
@@ -130,12 +131,15 @@ def active_status(broker, data, now):
             return f"準備完了・寄り付き待ち（板応答保存 {last}）。操作は不要です。"
         if lunch or not regular:
             phase = "昼休み" if lunch else "引け後"
-            return f"{phase}・当日時刻の板・約定 {n}/31銘柄（最終保存 {last}）。"
+            return f"{phase}・当日時刻の板・約定 {n}/{total}銘柄（最終保存 {last}）。"
         if n == 0:
             if clock < time(9, 5):
                 return f"寄り付き・当日データ待ち（板応答保存 {last}）。自動取得中です。"
-            return f"当日時刻の板・約定 0/31銘柄（保存 {last}）。取引日なら接続を確認してください。"
-        return f"板を巡回中・当日時刻 {n}/31銘柄（最終保存 {last}）。自動取得中です。"
+            return (
+                f"当日時刻の板・約定 0/{total}銘柄（保存 {last}）。"
+                "取引日なら接続を確認してください。"
+            )
+        return f"板を巡回中・当日時刻 {n}/{total}銘柄（最終保存 {last}）。自動取得中です。"
     return "起動中・今回の状態を待っています。"
 
 
