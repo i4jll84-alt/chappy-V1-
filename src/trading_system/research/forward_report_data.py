@@ -781,8 +781,9 @@ def build_report_packet(project, asof, *, now=None):
     retired = {p["id"] for p in registry if p["stage"] == "retired"}
     if v21 and {"A9", "A10"} <= retired:
         ids = ("A", "B")
-    if active.get("C500", {}).get("adapter") == "plan_c500":
-        ids = (*ids, "C500")
+    for key in ("C500", "C500M"):
+        if active.get(key, {}).get("adapter") == "plan_c500":
+            ids = (*ids, key)
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
     start = min(p["start"] for p in active.values())

@@ -11,8 +11,28 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 JST = ZoneInfo("Asia/Tokyo")
+ACCOUNT_ID = "C500M"
 MODEL = "mufg_esmart_board_v1"
 MAX_AGE = timedelta(seconds=60)
+
+
+def enabled(project):
+    registry = project / "config/forward-plans.json"
+    if not registry.is_file():
+        return False
+    return any(
+        p["id"] == ACCOUNT_ID and p.get("adapter") == "plan_c500" and p["stage"] == "active"
+        for p in json.loads(registry.read_bytes())["plans"]
+    )
+
+
+def start_receipt(project, moment):
+    day = moment.astimezone(JST).date().isoformat()
+    return project / "data/mufg-panel/program-start" / (day + ".json")
+
+
+def awaiting_program_start(project, moment):
+    return enabled(project) and not start_receipt(project, moment).is_file()
 
 
 def watch_codes(decision):
@@ -27,7 +47,7 @@ def watch_codes(decision):
 
 
 def capture_list(project, day, base):
-    path = project / "data/plan-forward/accounts/C500/sessions" / day / "decision.json"
+    path = project / "data/plan-forward/accounts" / ACCOUNT_ID / "sessions" / day / "decision.json"
     if not path.is_file():
         return base, [], False
     decision = json.loads(path.read_bytes())

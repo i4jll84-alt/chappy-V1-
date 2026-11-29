@@ -39,7 +39,13 @@ PLAN_ORDER = ("A", "B", "C", "A9", "A10")
 
 def plan_order(packet):
     ids = tuple(packet.get("active_plan_ids", PLAN_ORDER))
-    if ids not in (PLAN_ORDER, ("A", "B", "A9", "A10"), ("A", "B"), ("A", "B", "C500")):
+    if ids not in (
+        PLAN_ORDER,
+        ("A", "B", "A9", "A10"),
+        ("A", "B"),
+        ("A", "B", "C500"),
+        ("A", "B", "C500", "C500M"),
+    ):
         raise ValueError("invalid report plan order")
     return ids
 
@@ -524,7 +530,7 @@ def overview(packet: dict, period: str) -> list:
             equity = number(initial) + number(realized)
         rows.append(
             [
-                p(f"プラン{key}"),
+                p({"C500": "C500（日足）", "C500M": "C500M（三菱UFJ板）"}.get(key, f"プラン{key}")),
                 p(money(equity), "right"),
                 signed_cell(realized, lambda x: money(x, True)),
                 signed_cell(plan.get("unrealized_jpy"), lambda x: money(x, True)),
@@ -575,7 +581,7 @@ def overview(packet: dict, period: str) -> list:
         story += [
             p(title, "section"),
             Spacer(1, 3),
-            compact_table(rows, [50, 101, 91, 91, 143, 132, 95, CONTENT_WIDTH - 703]),
+            compact_table(rows, [66, 101, 91, 91, 127, 132, 95, CONTENT_WIDTH - 703]),
         ]
     story += [
         Spacer(1, 4),

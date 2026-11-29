@@ -158,7 +158,6 @@ def reserve(ranked, positions, exits, cash):
 
 class C500Entries:
     version = VERSION
-    broker = c500_mufg
 
     def __init__(self, project, account, window, target, now):
         self.account, self.window, self.target = account, window, target
@@ -276,8 +275,17 @@ class C500Entries:
         return dict(regime=self.gate, target_budget=budget, ranked=ranked, no_buy_reason=reason)
 
 
-def advance(project, book, *, start, capital, now):
-    result = plan_b_v21.advance(
-        project, book, start=start, capital=capital, now=now, entry_profile=C500Entries
+def account_options(plan):
+    return {"broker": {"C500": None, c500_mufg.ACCOUNT_ID: c500_mufg}[plan["id"]]}
+
+
+def advance(project, book, *, start, capital, now, broker=None):
+    return plan_b_v21.advance(
+        project,
+        book,
+        start=start,
+        capital=capital,
+        now=now,
+        entry_profile=C500Entries,
+        broker=broker,
     )
-    return dict(result, execution_model=c500_mufg.MODEL)

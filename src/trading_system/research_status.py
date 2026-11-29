@@ -157,13 +157,13 @@ def terminal_guidance(state, reason):
     if reason == "stop_or_cutoff":
         return "開始前に停止または受付終了。次の取得時間に開始してください。"
     if reason == "collector_already_active":
-        return "別の取得が実行中です。終了後に「証券データ取得」を押してください。"
+        return "別の取得が実行中です。終了後に「プログラム開始」を押してください。"
     if reason == "daytime_1600":
         return "16時終了・保存完了。操作は不要です。"
     if state == "stopped" and reason == "one_pass_complete":
         return "一括取得・保存完了。操作は不要です。"
     if reason in {"manual_stop", "stop_requested", "prompt_cancelled"}:
-        return "停止。再開するには研究取得の開始ボタンを押してください。"
+        return "停止。再開するには「プログラム開始」を押してください。"
     if reason == "outside_start_hours":
         return "開始時間外。日中の研究取得は6:00からです。"
     if reason == "registration_limit":

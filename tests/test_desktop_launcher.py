@@ -312,7 +312,7 @@ def test_launcher_buttons_use_selection_for_research_and_connection(tmp_path, mo
             w for w in widgets if isinstance(w, ttk.Radiobutton) and w.cget("text") == "両方"
         ).invoke()
         assert view.selected() == list(launcher.BROKERS)
-        buttons["証券データ取得"].invoke()
+        buttons["プログラム開始"].invoke()
         study.assert_called_once()
         check.assert_not_called()
         buttons["接続を確認（トヨタ1銘柄）"].invoke()
@@ -615,3 +615,32 @@ def test_stop_all_attempts_each_broker_on_independent_write_errors(tmp_path, mon
     else:
         showerror.assert_not_called()
         view.message.set.assert_called_once()
+
+
+def test_program_start_at_0730_arms_only_today_and_starts_board_once(tmp_path, monkeypatch):
+    from trading_system import intraday_health_worker as worker
+    from trading_system.research import c500_mufg
+
+    when = datetime.fromisoformat("2026-11-30T07:30:00+09:00")
+    later = when.replace(hour=10)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/forward-plans.json").write_text(
+        json.dumps({"plans": [{"id": "C500M", "stage": "active", "adapter": "plan_c500"}]})
+    )
+    monkeypatch.setattr(launcher, "time_ns", lambda: int(when.timestamp() * 1e9))
+    monkeypatch.setattr(worker.health, "calendar_state", lambda *args: True)
+    assert worker.run(tmp_path, "kabu_panel", clock=lambda: later) == "awaiting_program_start"
+    spawn = Mock()
+    spawn.return_value.poll.return_value = None
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    view = research_view(tmp_path, "rakuten")
+    view.start_research()
+    assert set(view.children) == {"panel", "kabu_panel"}
+    assert json.loads(view.settings_path.read_bytes())["brokers"] == ["rakuten"]
+    args = spawn.call_args_list[-1].args[0]
+    assert "trading_system.kabu_study" in args and "--snapshot-now" not in args
+    assert args[args.index("--requested") + 1] == str(launcher.time_ns())
+    assert not c500_mufg.awaiting_program_start(tmp_path, later)
+    assert c500_mufg.awaiting_program_start(tmp_path, later.replace(month=12, day=1))
+    view.start_research()
+    assert spawn.call_count == 2

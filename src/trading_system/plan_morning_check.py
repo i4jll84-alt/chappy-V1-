@@ -203,8 +203,9 @@ def assess_plan(project, key, spec, signal, target, start, deadline, checked):
             )
 
         picks = doc["picks" if pead else {"A": "picks", "B": "candidates", "C": "ranked"}[family]]
-        item["candidate_count"] = len(doc.get("ranked", picks) if pead or key == "C500" else picks)
-        if key in ("B", "C500"):
+        c500 = spec.get("adapter") == "plan_c500"
+        item["candidate_count"] = len(doc.get("ranked", picks) if pead or c500 else picks)
+        if key == "B" or c500:
             item["order_count"] = len(picks) if family == "A" else len(doc["orders"])
         elif key == "C":
             item["order_count"] = len(doc["plan"]["buys"])
@@ -231,7 +232,7 @@ def assess_plan(project, key, spec, signal, target, start, deadline, checked):
             return apply_state(item, "missed", "確定完了が09:00以降")
         if key == "C" and state == "insufficient_data":
             return apply_state(item, "guarded", "資料不足による判定不可。既存建玉の出口は継続")
-        if key == "C500" and state == "exits_only":
+        if c500 and state == "exits_only":
             if picks:
                 return apply_state(item, "unverified", "新規買付停止の判定に注文あり")
             return apply_state(
@@ -304,7 +305,7 @@ def record_startup(project, report, *, now=None):
         k: assess_plan(project, k, specs.get(k), signal, target, start, deadline, checked)
         for k in ("A", "B")
     }
-    for key in ("C", "C500", "A9", "A10"):
+    for key in ("C", "C500", "C500M", "A9", "A10"):
         spec = specs.get(key)
         if spec and spec["stage"] == "active" and signal >= spec["start"]:
             rows[key] = assess_plan(project, key, spec, signal, target, start, deadline, checked)
@@ -322,7 +323,7 @@ def record_startup(project, report, *, now=None):
             or not (project / "data/a0-5-paper/enabled").is_file()
         ),
     }
-    tracked = ["A", "A9", "A10", "C500"]
+    tracked = ["A", "A9", "A10", "C500", "C500M"]
     if specs.get("B", {}).get("adapter") == "plan_b_v21":
         tracked.append("B")
     for key in tracked:

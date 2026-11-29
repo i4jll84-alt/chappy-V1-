@@ -207,6 +207,11 @@ def snapshot(project, moment=None, *, active=None):
                 if status.get("state") in {"failed", "needs_review", "not_started", "stopped"}:
                     item["issues"].append("collector_not_recording")
                 observed_at = moment + timedelta(seconds=time.monotonic() - started)
+                if broker == "kabu_panel" and not item["active"]:
+                    from trading_system.research.c500_mufg import awaiting_program_start
+
+                    if awaiting_program_start(project, moment):
+                        item["issues"].append("awaiting_program_start")
                 if status.get("c500_capacity_omissions"):
                     item["issues"].append("c500_board_capacity")
                 if status.get("research_panel_issue"):
@@ -249,7 +254,9 @@ def start_task(broker):
 def recovery_actions(before, starter):
     actions = []
     for broker, item in before["components"].items():
-        if item["manual_stop"] or "inspection_unavailable" in item["issues"]:
+        if item["manual_stop"] or {"inspection_unavailable", "awaiting_program_start"}.intersection(
+            item["issues"]
+        ):
             continue
         recoverable = (
             not item["active"]

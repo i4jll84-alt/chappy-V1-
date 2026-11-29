@@ -17,12 +17,11 @@ $healthSpecs = @(
     @{Name='JPX-IntradayHealth';Arguments='-B -X utf8 -m trading_system.intraday_health';Main=$true},
     @{Name='JPX-IntradayHealth-Desktop';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker gui';Main=$false},
     @{Name='JPX-IntradayHealth-Rakuten';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker panel';Main=$false},
-    @{Name='JPX-IntradayHealth-Kabucom';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker kabu_panel';Main=$false},
-    @{Name='JPX-C500-KabuCapture';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker kabu_panel';Main=$false}
+    @{Name='JPX-IntradayHealth-Kabucom';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker kabu_panel';Main=$false}
 )
 $healthTasks = @()
 foreach ($healthSpec in $healthSpecs) {
-    if ($KabuOnly -and $healthSpec.Name -notin @('JPX-IntradayHealth-Kabucom','JPX-C500-KabuCapture')) { continue }
+    if ($KabuOnly -and $healthSpec.Name -ne 'JPX-IntradayHealth-Kabucom') { continue }
     $healthAction = New-ScheduledTaskAction -Execute $healthPython -Argument $healthSpec.Arguments -WorkingDirectory $healthProject
     $healthLimit = if ($healthSpec.Main) { New-TimeSpan -Minutes 5 } else { [TimeSpan]::Zero }
     $healthSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit $healthLimit -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -31,13 +30,6 @@ foreach ($healthSpec in $healthSpecs) {
         Description='Local intraday checks: mandatory 09:30 and 10:30 JST; half-hour retries only while abnormal. No Codex dependency, no live orders. Exchange calendar and manual stops respected.'
     }
     if ($healthSpec.Main) { $healthParams.Trigger = $healthTriggers }
-    if ($healthSpec.Name -eq 'JPX-C500-KabuCapture') {
-        $healthParams.Trigger = @(
-            New-ScheduledTaskTrigger -Weekly -DaysOfWeek $healthDays -At '08:30'
-            New-ScheduledTaskTrigger -AtLogOn -User $healthUser
-        )
-        $healthParams.Description = '08:30 JST: read-only kabuStation market capture for C500 paper trading and research. Requires interactive login.'
-    }
     $healthTask = New-ScheduledTask @healthParams
     $healthTasks += @{Name=$healthSpec.Name;Task=$healthTask}
     $healthExisting = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $healthSpec.Name
@@ -59,6 +51,13 @@ if ($Preview) {
         }
     } | ConvertTo-Json -Depth 6
     exit 0
+}
+# The operator now starts C500 capture with the desktop button.
+$legacyCapture = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq 'JPX-C500-KabuCapture'
+if ($legacyCapture -and $legacyCapture.Actions.Execute -eq $healthPython -and
+    $legacyCapture.Actions.WorkingDirectory -eq $healthProject -and
+    $legacyCapture.Actions.Arguments -eq '-B -X utf8 -m trading_system.intraday_health_worker --broker kabu_panel') {
+    $legacyCapture | Disable-ScheduledTask | Select-Object TaskName,State
 }
 foreach ($healthEntry in $healthTasks) {
     Register-ScheduledTask -TaskName $healthEntry.Name -TaskPath '\' -InputObject $healthEntry.Task -Force | Select-Object TaskName,State

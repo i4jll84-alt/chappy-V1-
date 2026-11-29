@@ -267,8 +267,9 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
     return result
 
 
-def advance(project, book, *, start, capital, now, entry_profile=None):
+def advance(project, book, *, start, capital, now, entry_profile=None, broker=None):
     version = entry_profile.version if entry_profile else runtime.VERSION
+    execution_model = broker.MODEL if broker is not None else "daily_bar_v1"
     elapsed = monotonic()
 
     def stamp():
@@ -301,6 +302,15 @@ def advance(project, book, *, start, capital, now, entry_profile=None):
         while True:
             signal = prev["account"]["last_mark"]
             summary = dict(**prev["account"], next_signal=signal)
+            if entry_profile:
+                summary["execution_model"] = execution_model
+                if (
+                    "decision_sha256" in prev
+                    and prev.get("execution_model", "daily_bar_v1") != execution_model
+                ):
+                    return dict(
+                        **summary, status="needs_review", issue="existing_execution_model_mismatch"
+                    )
             if "broker_observations" in prev:
                 samples = prev["broker_observations"]
                 summary["last_broker_session"] = prev["target"]
@@ -372,10 +382,12 @@ def advance(project, book, *, start, capital, now, entry_profile=None):
                     bars,
                     prev,
                     bool(notice),
-                    broker=getattr(entry_profile, "broker", None),
+                    broker=broker,
                 )
             except ValueError as exc:
                 return dict(**summary, status="needs_review", issue=str(exc))
+            if entry_profile:
+                result["execution_model"] = execution_model
             close = dict(
                 target=target,
                 previous_sha256=signature(prev),

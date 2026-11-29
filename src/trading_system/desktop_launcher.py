@@ -231,7 +231,7 @@ def research_result(project, requested_ns=0, broker="panel"):
         if reason == "close_daily_book_manually":
             return f"前回 {stamp:%m/%d %H:%M}：当日用の研究ブックを閉じてください。"
         if broker == "kabu_panel" or data["state"] == "not_started":
-            detail = guidance or "停止。再開するには「証券データ取得」を押してください。"
+            detail = guidance or "停止。再開するには「プログラム開始」を押してください。"
             if reason == "one_pass_complete":
                 total = data.get("target_symbols", 31)
                 detail += f" 有効な板 {data.get('symbols_with_book', 0)}/{total}銘柄。"
@@ -258,7 +258,7 @@ def research_result(project, requested_ns=0, broker="panel"):
         if data["state"] in {"stopped", "needs_review"}:
             detail += panel_bar_dates(data)
         if reason == "manual_stop":
-            detail += "。再開するには「証券データ取得」を押してください。"
+            detail += "。再開するには「プログラム開始」を押してください。"
         elif reason == "daytime_1600":
             detail += "。16時の定時終了です。"
         return f"前回 {stamp:%m/%d %H:%M}：{detail}"
@@ -408,7 +408,7 @@ class Launcher:
         ttk.Label(frame, text="個別株データ取得", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             frame,
-            text="「証券データ取得」は、選択した証券会社のアプリを開いてデータを記録します。",
+            text="「プログラム開始」で選択した証券会社の取得を開始します。プランC板口座の稼働中は三菱UFJの板も取得します。",
         ).pack(anchor="w", pady=(4, 8))
         selection = ttk.LabelFrame(frame, text="対象の証券会社", padding=12)
         selection.pack(fill="x")
@@ -447,7 +447,7 @@ class Launcher:
         actions.pack(fill="x")
         ttk.Button(
             actions,
-            text="証券データ取得",
+            text="プログラム開始",
             command=self.start_research,
         ).pack(side="left", padx=(0, 10))
         ttk.Button(actions, text="すべての取得を停止", command=self.stop_all).pack(side="left")
@@ -778,20 +778,31 @@ class Launcher:
     def start_research(self):
         from tkinter import messagebox
 
+        from trading_system.research import c500_mufg
+        from trading_system.storage.store import atomic_write
+
         requested = time_ns()
+        local = datetime.fromtimestamp(requested / 1e9, c500_mufg.JST)
         late = requested // 1_000_000_000 >= rss_cutoff(requested)
         chosen = self.selected()
+        sources = list(chosen)
         settings = {**self.settings, "brokers": chosen}
         try:
             save_settings(self.settings_path, settings)
-        except (OSError, ValueError):
+            if not late and local.hour >= 6 and c500_mufg.enabled(self.project):
+                receipt = c500_mufg.start_receipt(self.project, local)
+                if not receipt.exists():
+                    atomic_write(receipt, json.dumps({"requested_at": local.isoformat()}).encode())
+                if "mufg_esmart" not in sources:
+                    sources.append("mufg_esmart")
+        except (OSError, ValueError, KeyError, TypeError):
             messagebox.showerror(
-                "研究取得",
-                "証券会社の選択を保存できません。設定と保存先を確認してください。",
+                "プログラム開始",
+                "証券会社の選択・開始記録を保存できません。設定と保存先を確認してください。",
             )
             return
         self.settings = settings
-        for source in chosen:
+        for source in sources:
             broker = RESEARCH[source]
             if broker in self.vendor_tasks:
                 continue
@@ -801,13 +812,13 @@ class Launcher:
                     continue
                 if source == "mufg_esmart" and not self.busy(broker) and self.busy(source):
                     self.start_notes[broker] = (
-                        "接続確認中。終了後に「証券データ取得」を押してください。"
+                        "接続確認中。終了後に「プログラム開始」を押してください。"
                     )
                     continue
                 self.stopping.discard(broker)
                 if datetime.fromtimestamp(requested / 1e9, ZoneInfo("Asia/Tokyo")).hour < 6:
                     self.start_notes[broker] = (
-                        "開始時間外。6:00以降に「証券データ取得」を押してください。"
+                        "開始時間外。6:00以降に「プログラム開始」を押してください。"
                     )
                     continue
                 key = "rakuten_app" if source == "rakuten" else "mufg_app"
@@ -844,7 +855,7 @@ class Launcher:
                 continue
             except subprocess.TimeoutExpired:
                 self.start_notes[broker] = (
-                    "証券アプリの起動確認が時間切れです。少し待って「証券データ取得」を押してください。"
+                    "証券アプリの起動確認が時間切れです。少し待って「プログラム開始」を押してください。"
                 )
                 continue
             try:
@@ -852,7 +863,7 @@ class Launcher:
                     continue
                 if broker == "kabu_panel" and self.busy("mufg_esmart"):
                     self.start_notes[broker] = (
-                        "接続確認中。終了後に「証券データ取得」を押してください。"
+                        "接続確認中。終了後に「プログラム開始」を押してください。"
                     )
                     continue
                 self.launch_research(broker, requested, late)
@@ -1029,7 +1040,7 @@ class Launcher:
                         if detail:
                             text = detail
                         elif child is None:
-                            text = "停止中。開始するには「証券データ取得」を押してください。"
+                            text = "停止中。開始するには「プログラム開始」を押してください。"
                     if broker in self.vendor_tasks:
                         if not active:
                             text = "証券アプリを起動確認中。お待ちください。"

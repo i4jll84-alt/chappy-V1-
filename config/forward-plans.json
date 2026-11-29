@@ -20,7 +20,16 @@
     },
     {
       "id": "C500",
-      "name": "プランC（500ー888）",
+      "name": "プランC（500ー888）・日足",
+      "stage": "active",
+      "adapter": "plan_c500",
+      "version": "c500-topix25-sector3-v1",
+      "start": "2026-11-27",
+      "capital": 5000000
+    },
+    {
+      "id": "C500M",
+      "name": "プランC（500ー888）・三菱UFJ板",
       "stage": "active",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",

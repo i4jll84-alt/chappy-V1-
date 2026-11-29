@@ -67,7 +67,8 @@ def test_real_collector_to_native_ledger_via_c500_daily_entry_point(tmp_path, mo
     if not (engine / "daily_runner.py").is_file():
         pytest.skip("local verified V21 engine is not installed")
     monkeypatch.setattr(v21_runtime, "engine_root", lambda _: engine)
-    book = tmp_path / "data/plan-forward/accounts/C500"
+    books = tmp_path / "data/plan-forward/accounts"
+    daily_book, book = books / "C500", books / "C500M"
     start, capital = "2026-11-27", 5_000_000
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -79,6 +80,7 @@ def test_real_collector_to_native_ledger_via_c500_daily_entry_point(tmp_path, mo
     )
     previous_hash = signature(prev)
     write(book / "initial.json", prev)
+    write(daily_book / "initial.json", prev)
     native["pending_orders"].append(
         dict(
             order_id="paper1",
@@ -110,8 +112,8 @@ def test_real_collector_to_native_ledger_via_c500_daily_entry_point(tmp_path, mo
     )
     folder = book / "sessions" / DAY
     write(folder / "decision.json", decision)
-    sample(tmp_path, "09:00:03")
-    sample(tmp_path, "10:00:02", bid=985, ask=987, low=986, qty=200)
+    daily_folder = daily_book / "sessions" / DAY
+    write(daily_folder / "decision.json", decision)
 
     def window(project, signal, now):
         if signal != start:
@@ -122,8 +124,33 @@ def test_real_collector_to_native_ledger_via_c500_daily_entry_point(tmp_path, mo
     bars = {CODE: [dict(AdjFactor=1, O=1000, H=1004, L=986, C=999)]}
     monkeypatch.setattr(v21, "dated_inputs", lambda *args: (bars, {}, []))
     now = datetime.fromisoformat(at("22:00:00"))
+
+    def advance(ledger):
+        return plan_c500.advance(
+            tmp_path,
+            ledger,
+            start=start,
+            capital=capital,
+            now=now,
+            **plan_c500.account_options({"id": ledger.name}),
+        )
+
+    assert advance(book)["status"] == "needs_review"
+    assert not (folder / "close.json").exists()
+    assert advance(daily_book)["execution_model"] == "daily_bar_v1"
+    daily_close = read(daily_folder / "close.json")
+    assert daily_close["execution_model"] == "daily_bar_v1"
+    assert "broker_observations" not in daily_close
+    assert [(e["side"], e["shares"], e["price"]) for e in daily_close["modeled_executions"]] == [
+        ("BUY", 200, 1001),
+        ("SELL", 200, 990.009),
+    ]
+    sample(tmp_path, "09:00:03")
+    sample(tmp_path, "10:00:02", bid=985, ask=987, low=986, qty=200)
     for _ in range(2):
-        got = plan_c500.advance(tmp_path, book, start=start, capital=capital, now=now)
+        got = advance(book)
+        advance(daily_book)
+        assert read(daily_folder / "close.json") == daily_close
         assert got["execution_model"] == board.MODEL
         assert got["last_broker_session"] == DAY
         assert got["broker_symbols_requested"] == got["broker_symbols_observed"] == 1
@@ -189,7 +216,10 @@ def test_c500_watchlist_keeps_shared_panel_and_records_every_omission(tmp_path):
         native=dict(positions=[]),
         ranked=[dict(code=f"{i}0") for i in wanted],
     )
-    write(tmp_path / "data/plan-forward/accounts/C500/sessions" / DAY / "decision.json", decision)
+    source = tmp_path / "data/plan-forward/accounts"
+    write(source / "C500/sessions" / DAY / "decision.json", decision)
+    assert board.capture_list(tmp_path, DAY, base) == (base, [], False)
+    write(source / "C500M/sessions" / DAY / "decision.json", decision)
     allowed, omitted, frozen = board.capture_list(tmp_path, DAY, base)
     assert frozen and allowed == [str(i) for i in range(1000, 1050)]
     assert omitted == ["1050", "1051"]
@@ -204,7 +234,7 @@ def test_collector_requests_c500_alongside_shared_panel_with_a_single_token(tmp_
     base = ["7203", *[str(i) for i in range(1000, 1030)]]
     write(tmp_path / "data/rss-panel/panel.json", dict(version=1, symbols=[s + ".T" for s in base]))
     write(
-        tmp_path / "data/plan-forward/accounts/C500/sessions" / DAY / "decision.json",
+        tmp_path / "data/plan-forward/accounts/C500M/sessions" / DAY / "decision.json",
         dict(
             strategy=plan_c500.VERSION,
             target=DAY,

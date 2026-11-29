@@ -16,13 +16,18 @@ def run(project, broker, *, clock=health.now):
     moment = clock()
     if (project / "data/intraday-health/STOP").exists():
         return "disabled"
-    start = health.walltime(8, 30) if broker == "kabu_panel" else health.walltime(9, 30)
+    start = health.walltime(9, 30)
     if moment.weekday() >= 5 or not start <= moment.time() < health.walltime(15, 30):
         return "outside_checks"
     if not health.calendar_state(project, moment):
         return "market_closed"
     if any((root / name).exists() for name in ("STOP", "STOP.resuming")):
         return "manual_stop"
+    if broker == "kabu_panel":
+        from trading_system.research.c500_mufg import awaiting_program_start
+
+        if awaiting_program_start(project, moment):
+            return "awaiting_program_start"
     active = launcher.lock_active(root / "writer.lock")
     if broker == "gui":
         if not active:
@@ -33,8 +38,6 @@ def run(project, broker, *, clock=health.now):
     source, field = ("rakuten", "rakuten_app") if broker == "panel" else ("mufg_esmart", "mufg_app")
     launcher.ensure_broker_app(project, source, Path(settings[field]))
     if active:
-        if moment.time() < health.walltime(9, 30):
-            return "collector_already_active"
         status = health.read_json(root / "status.json", {})
         if broker == "panel" and status.get("reason") in health.REOPEN:
             import os
