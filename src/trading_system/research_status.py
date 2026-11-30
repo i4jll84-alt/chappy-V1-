@@ -44,10 +44,6 @@ def active_status(broker, data, now):
             return "Excel待ち。研究用分足.xlsx が開いているか確認してください（自動再確認）。"
         return "Excelの読取待ち。処理中はそのままお待ちください（自動再確認）。"
 
-    clock = local.time()
-    preopen = clock < time(9)
-    lunch = time(11, 30) <= clock < time(12, 30)
-    regular = time(9) <= clock < time(11, 30) or time(12, 30) <= clock < time(15, 30)
     stamp = saved.strftime("%H:%M:%S")
     if state == "read" and broker == "panel":
         total = data.get("target_symbols", 31)
@@ -62,45 +58,22 @@ def active_status(broker, data, now):
         if (local - saved).total_seconds() > 90:
             return f"読取更新待ち（最終保存 {stamp}）。ExcelとRSSの接続を確認してください。"
         unresolved = data.get("unresolved_empty_minutes", 0)
-        if unresolved:
+        if unresolved and data.get("unresolved_today_empty_minutes", 0):
             today = data.get("unresolved_today_empty_minutes", 0)
             return (
                 "分足の品質確認が必要（価格あり→空欄："
                 f"本日{today}件／過去{unresolved - today}件）。"
                 "原本保存・取得は継続中。無約定と扱わず、日足との照合が必要です。"
             )
-        if data.get("index_issue"):
-            return f"株価を保存中。指数の読取は自動再試行中（最終保存 {stamp}）。"
-        n = data.get("current_day_chart_symbols")
-        streaming = data.get("streaming_charts")
-        if local.weekday() >= 5:
-            return f"週末・直近分足を確認中（最終保存 {stamp}）。操作は不要です。"
-        if preopen and streaming == total:
-            return (
-                f"準備完了・寄り付き待ち（RSS配信中 {total}/{total}、最終保存 {stamp}）。"
-                "操作は不要です。"
-            )
-        if n is None:
-            return f"Excel読取中（最終保存 {stamp}）。当日分足の確認を待っています。"
-        if preopen:
-            return f"寄り前・配信確認中（最終保存 {stamp}）。ExcelのRSS接続を確認してください。"
-        if lunch or not regular:
-            phase = "昼休み" if lunch else "引け後"
-            return f"{phase}・当日分足 {n}/{total}銘柄（最終保存 {stamp}）。"
-        if n == 0:
-            if clock < time(9, 5):
-                return f"寄り付き・当日分足待ち（最終保存 {stamp}）。初回配信を待っています。"
-            return (
-                f"当日分足 0/{total}銘柄（最終保存 {stamp}）。取引日ならRSS接続を確認してください。"
-            )
-        latest = data.get("latest_chart_at")
-        bar = datetime.fromisoformat(latest).astimezone(JST) if latest else None
-        if bar and (local - bar).total_seconds() > 300 and not time(12, 30) <= clock < time(12, 35):
-            return (
-                f"分足の更新待ち（最新足 {bar:%H:%M}、保存 {stamp}）。RSS接続を確認してください。"
-            )
-        return f"当日分足受信中 {n}/{total}銘柄（最終保存 {stamp}）。自動取得中です。"
+        text = panel_read_status(data, local, saved, total)
+        if unresolved:
+            text += f" 過去の分足{unresolved}件は価格が空欄に変わり、未解消です。"
+        return text
 
+    clock = local.time()
+    preopen = clock < time(9)
+    lunch = time(11, 30) <= clock < time(12, 30)
+    regular = time(9) <= clock < time(11, 30) or time(12, 30) <= clock < time(15, 30)
     if state == "recording" and broker == "kabu_panel":
         if reason in {"board_http_429", "token_http_429"}:
             return "APIの流量制限・自動再試行中。そのままお待ちください。"
@@ -141,6 +114,41 @@ def active_status(broker, data, now):
             )
         return f"板を巡回中・当日時刻 {n}/{total}銘柄（最終保存 {last}）。自動取得中です。"
     return "起動中・今回の状態を待っています。"
+
+
+def panel_read_status(data, local, saved, total):
+    clock = local.time()
+    preopen = clock < time(9)
+    lunch = time(11, 30) <= clock < time(12, 30)
+    regular = time(9) <= clock < time(11, 30) or time(12, 30) <= clock < time(15, 30)
+    stamp = saved.strftime("%H:%M:%S")
+    if data.get("index_issue"):
+        return f"株価を保存中。指数の読取は自動再試行中（最終保存 {stamp}）。"
+    n = data.get("current_day_chart_symbols")
+    streaming = data.get("streaming_charts")
+    if local.weekday() >= 5:
+        return f"週末・直近分足を確認中（最終保存 {stamp}）。操作は不要です。"
+    if preopen and streaming == total:
+        return (
+            f"準備完了・寄り付き待ち（RSS配信中 {total}/{total}、最終保存 {stamp}）。"
+            "操作は不要です。"
+        )
+    if n is None:
+        return f"Excel読取中（最終保存 {stamp}）。当日分足の確認を待っています。"
+    if preopen:
+        return f"寄り前・配信確認中（最終保存 {stamp}）。ExcelのRSS接続を確認してください。"
+    if lunch or not regular:
+        phase = "昼休み" if lunch else "引け後"
+        return f"{phase}・当日分足 {n}/{total}銘柄（最終保存 {stamp}）。"
+    if n == 0:
+        if clock < time(9, 5):
+            return f"寄り付き・当日分足待ち（最終保存 {stamp}）。初回配信を待っています。"
+        return f"当日分足 0/{total}銘柄（最終保存 {stamp}）。取引日ならRSS接続を確認してください。"
+    latest = data.get("latest_chart_at")
+    bar = datetime.fromisoformat(latest).astimezone(JST) if latest else None
+    if bar and (local - bar).total_seconds() > 300 and not time(12, 30) <= clock < time(12, 35):
+        return f"分足の更新待ち（最新足 {bar:%H:%M}、保存 {stamp}）。RSS接続を確認してください。"
+    return f"当日分足受信中 {n}/{total}銘柄（最終保存 {stamp}）。自動取得中です。"
 
 
 def terminal_guidance(state, reason):

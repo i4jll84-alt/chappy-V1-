@@ -41,21 +41,7 @@ Cの表示は11月26日寄付から好決算ドリフト・3日初押し（4ATR�
 
 ## A0_5 順張りブレイクアウト
 
-「稼働状態」の手法名にチェックを入れると、次の当日分保存から独立した100万円・300万円の仮想口座で並行評価する。初期状態はオフ。「予定・口座監査」で口座ごとの売り予定、買い予定、決算の確認状況、受渡拘束、決済成績を確認できる。切替前の500万円台帳は保存し、今後の約定処理には使わない。楽天・カブコムの起動やログインは不要。`data/swing-forward/STOP` と `data/a0-5-paper/STOP` を尊重する。
-
-通常の引け判定では確定日足と運用入力を確認し、日付ごとの受領票とハッシュを保存する。比較用B口座は前夜が未確定のとき、翌立会日の09:00前に必要な入力がそろい判定を終えられた場合に朝の確定版を保存する。すでに確定した予定は再実行でも固定される。公式の始値・権利情報で寄付を照合し、通常は日足公開後に記帳する。
-
-ローカルプロジェクト直下での操作例。
-
-```powershell
-.\.venv\Scripts\python.exe -m trading_system.research.a0_5 status
-.\.venv\Scripts\python.exe -m trading_system.research.a0_5 preview
-.\.venv\Scripts\python.exe -m trading_system.research.a0_5 opening
-```
-
-プレビューは手法の選択や口座を変更しない。投資部門別の公式原本を更新する場合は `preview --refresh-flow`。決算原本を当日確認した場合は `confirm --code 72030 --scheduled YYYY-MM-DD --source "確認した原本"` で登録できる。買付予定日から3立会日以内の予定がないことを確認した場合は `--scheduled none`。同日中の訂正版を明示的に作る操作は `daily --revise`。訂正前の版も残る。各日の有効版は `status` で確認する。
-
-日別予定・版管理台帳は `data/a0-5-paper/`、投資部門別の追加原本は `data/a0-5-inputs/` に保存する。固定履歴再現は別コマンド `python -m trading_system.research.a0_5_replay ..\kobetutoredosutairukouann` で実行し、`data/a0-5-replay/` に出力する。[仕様と受け入れ基準](a0-5-swing-integration.md)
+11月30日に独立口座の自動処理を停止し、起動画面の選択欄と監査ボタンを削除した。過去の台帳は `data/a0-5-paper/` に保管する。
 
 ## 楽天証券
 
