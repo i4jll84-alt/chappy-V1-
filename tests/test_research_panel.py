@@ -540,3 +540,59 @@ def test_incomplete_bar_then_empty_is_not_claimed_as_a_completed_trade_regressio
         payload["items"][0]["bars"][1][2:] = ["", "", "", "", 0]
         result = p.save(db, CODES, payload, T, T + timedelta(minutes=1))
         assert result["unresolved_empty_minutes"] == 0
+
+
+def test_feed_watch_detects_frozen_reads_and_allows_lunch_and_inactive_symbols():
+    watch = p.FeedWatch()
+    start = T.replace(hour=11, minute=24)
+    five = timedelta(minutes=5)
+    assert not watch.observe(start, start, start)
+    assert watch.observe(start + five, start, start)
+    assert not watch.observe(start.replace(minute=30), start, start)
+    afternoon = start.replace(hour=12, minute=30)
+    assert not watch.observe(afternoon, start, start)
+    assert not watch.observe(afternoon + five, afternoon + five, start)
+    assert watch.observe(afternoon + 2 * five, afternoon + five, start)
+    assert not watch.observe(afternoon + 2 * five, None, afternoon + 2 * five)
+
+
+def test_paired_feed_reopens_once_and_confirms_market_update(tmp_path, monkeypatch):
+    from trading_system.research import daytrade_universe
+
+    folder = tmp_path / "dated"
+    folder.mkdir()
+    (folder / "panel.json").write_text('{"version": 2}')
+    book = folder / "fixture.xlsx"
+    monkeypatch.setattr(daytrade_universe, "panel_location", lambda *_: folder)
+    monkeypatch.setattr(p, "configuration", lambda _: (CODES, book))
+    close = Mock(return_value=True)
+    monkeypatch.setattr(p, "close_paired_book", close)
+    opener = Mock()
+    now = T
+
+    def advance(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
+    def read(*args, **kwargs):
+        data = sample()
+        if now >= T + timedelta(minutes=8):
+            data["items"][0]["quote"][2] = now.strftime("%H:%M:%S")
+            publish_stop(tmp_path)
+        return data
+
+    p.run(
+        tmp_path,
+        int(T.timestamp() * 1e9),
+        "none",
+        clock=lambda: now,
+        sleep=advance,
+        opener=opener,
+        reader=read,
+    )
+    close.assert_called_once_with(book)
+    assert opener.call_count == 2
+    (receipt,) = (tmp_path / "feed-recovery").glob("*.json")
+    evidence = json.loads(receipt.read_bytes())
+    assert evidence["state"] == "reopened"
+    assert evidence["market_update_observed_at"] > evidence["at"]

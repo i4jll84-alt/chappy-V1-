@@ -47,6 +47,11 @@ def active_status(broker, data, now):
     stamp = saved.strftime("%H:%M:%S")
     if state == "read" and broker == "panel":
         total = data.get("target_symbols", 31)
+        if data.get("feed_stalled"):
+            return (
+                "楽天の配信停止を検知（気配・価格付き分足が5分以上更新されていません）。"
+                "MARKET SPEED IIのログインとExcelのRSS接続を確認してください。"
+            )
         if data.get("chart_issue"):
             return "板は保存中。分足の切替・読取を再試行しています。RSS接続を確認してください。"
         disconnected = data.get("connection_required_charts", 0)

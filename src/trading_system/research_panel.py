@@ -159,6 +159,48 @@ def quote_state(q, end):
     return "observed_book"
 
 
+class FeedWatch:
+    """Require five minutes without either priced chart updates or market quote times."""
+
+    def __init__(self):
+        self.session = None
+
+    def observe(self, at, quote_at, chart_at):
+        now = at.astimezone(JST)
+        hhmm = now.hour * 100 + now.minute
+        opening = 900 if 900 <= hhmm < 1130 else 1230 if 1230 <= hhmm < 1530 else None
+        if opening is None or now.weekday() >= 5:
+            self.session = None
+            return False
+        session = (now.date(), opening)
+        if session != self.session:
+            self.session = session
+            self.started = now
+            self.last_market = None
+        for value in (quote_at, chart_at):
+            if value is not None and value.date() == now.date() and value <= now:
+                self.last_market = max(self.last_market or value, value)
+        return now - max(self.started, self.last_market or self.started) >= timedelta(minutes=5)
+
+
+def panel_quote_time(items, at):
+    latest = None
+    for item in items:
+        q = item["quote"]
+        try:
+            day = excel_date(q[0])
+        except (TypeError, ValueError, OverflowError):
+            continue
+        for index in (2, 7, 8):
+            try:
+                stamp = datetime.combine(day, excel_clock(q[index]), JST)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if stamp.date() == at.astimezone(JST).date() and stamp <= at:
+                latest = max(latest or stamp, stamp)
+    return latest
+
+
 def initialize(db):
     # Let saved-data readers coexist with the intraday acquisition writer.
     db.execute("PRAGMA journal_mode=WAL")
@@ -200,6 +242,7 @@ def save(db, symbols, data, start, end, *, annotate_quality=True):
         "books": 0,
         "bar_versions": 0,
         "valid_bars_seen": 0,
+        "latest_priced_chart_at": None,
         "invalid_bars": 0,
         "empty_price_minutes": 0,
         "suspect_empty_minutes": 0,
@@ -293,6 +336,10 @@ def save(db, symbols, data, start, end, *, annotate_quality=True):
                 if key in conflicts:
                     continue
                 counts["empty_price_minutes" if values[1] is None else "valid_bars_seen"] += 1
+                if values[1] is not None and values[-1] > 0:
+                    counts["latest_priced_chart_at"] = max(
+                        counts["latest_priced_chart_at"] or key, key
+                    )
                 old = db.execute(
                     "SELECT frame,elapsed_minute,o,h,l,c,volume FROM bars "
                     "WHERE symbol=? AND bar_time=? ORDER BY frame DESC LIMIT 1",
@@ -412,6 +459,9 @@ def run(
                 visited = set()
                 streamed = set()
                 result = {}
+                watch = FeedWatch()
+                attempted = set()
+                recovery = None
                 while not (reason := stopped()):
                     begin = clock()
                     rows = 420 if one_pass or count >= next_full else 12
@@ -467,6 +517,53 @@ def run(
                         next_full = count + 1
                     if success:
                         awaiting_stream = not streaming
+                    if paired and not one_pass and success:
+                        end = clock()
+                        chart = result["latest_priced_chart_at"]
+                        stalled = watch.observe(
+                            end,
+                            panel_quote_time(data["items"], end),
+                            datetime.fromisoformat(chart) if chart else None,
+                        )
+                        result["feed_stalled"] = stalled
+                        if recovery and watch.last_market and watch.last_market > recovery[0]:
+                            _, receipt, record = recovery
+                            record["market_update_observed_at"] = end.isoformat()
+                            atomic_write(receipt, canonical(record).encode())
+                            recovery = None
+                        if stalled:
+                            result["last_feed_market_at"] = (
+                                watch.last_market.isoformat() if watch.last_market else None
+                            )
+                            day, opening = watch.session
+                            receipt = root / "feed-recovery" / f"{day}-{opening}.json"
+                            if (
+                                watch.session not in attempted
+                                and not receipt.exists()
+                                and end.astimezone(JST).strftime("%H:%M") < "15:25"
+                                and not stopped()
+                                and not (root.parent / "intraday-health/STOP").exists()
+                            ):
+                                attempted.add(watch.session)
+                                record = dict(
+                                    at=end.isoformat(),
+                                    last_market_at=result["last_feed_market_at"],
+                                    state="requested",
+                                )
+                                receipt.parent.mkdir(exist_ok=True)
+                                atomic_write(receipt, canonical(record).encode())
+                                try:
+                                    if close_paired_book(book) and not stopped():
+                                        (opener or os.startfile)(str(book))
+                                        streamed.clear()
+                                        batch_attempts = 0
+                                        record["state"] = "reopened"
+                                    else:
+                                        record["state"] = "reopen_not_completed"
+                                except (OSError, subprocess.TimeoutExpired):
+                                    record["state"] = "reopen_failed"
+                                atomic_write(receipt, canonical(record).encode())
+                                recovery = (end, receipt, record)
                     count += 1
                     status(**result, frames=count)
                     if one_pass:
