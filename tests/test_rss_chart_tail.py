@@ -208,6 +208,32 @@ Add-IndexSnapshot $data $sheet 32
 if ($data.index_issue.reason -ne 'excel_range_shape' -or $data.items.Count -ne 1) {
     throw 'index shape'
 }
+
+# A failed slot in either pass must not suppress subsequent independent snapshots.
+& {
+    $first=0; $slots=4; $paired=$true; $expected=@('1000.T','1001.T','1002.T','1003.T')
+    $result=@(@{},@{},@{},@{})
+    $issues=[Collections.Generic.List[object]]::new()
+    function Get-ExcelProperty($target,$name,$arguments) {
+        if($name -eq 'Item') { return $arguments[0] }
+        if($name -eq 'Formula2') {
+            if($affectedSymbol -eq '1001.T'){throw 'chart'}
+            return '=RssChart(A2:G2,"'+$affectedSymbol+'","1M",400)'
+        }
+        if($name -eq 'Row'){return 3}
+        return 'range'
+    }
+    function Read-Matrix($range,$name,$height,$width) {
+        if($affectedSymbol -eq '1002.T'){throw 'chart_range_changed'}
+        return ,([object[,]]::new(4,7))
+    }
+    function Get-ChartStatus { return 'streaming' }
+    function Get-ChartBars { return ,@(1,2,3,4,5,6,7) }
+    Read-PanelCharts $issues
+    if($issues.Count -ne 2 -or $issues[0].symbol -ne '1001.T' -or
+       $issues[1].symbol -ne '1002.T' -or !$result[0].bars -or !$result[3].bars -or
+       $result[1].bars -or $result[2].bars){throw 'slot isolation failed'}
+}
 """
     subprocess.run(
         [

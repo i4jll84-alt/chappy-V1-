@@ -170,6 +170,79 @@ function Add-IndexSnapshot($data, $quoteSheet, $last) {
 }
 $stage='panel'
 $affectedSymbol=$null
+function Read-PanelCharts($issues) {
+    $pending=@()
+    for($i=$first;$i -lt [Math]::Min($expected.Count,$first+$slots);$i++){
+        try {
+            $symbol=$expected[$i]
+            $affectedSymbol=$symbol
+            $stage='chart_formula_before'
+            $sheetName=if($paired){"分足$($i-$first+1)"}else{$symbol}
+            $ws=Get-ExcelProperty $worksheets 'Item' @($sheetName)
+            $anchor=Get-ExcelProperty $ws 'Range' @('A1')
+            $wanted='=RssChart(A2:G2,"'+$symbol+'","1M",400)'
+            $current=Get-ExcelProperty $anchor 'Formula2'
+            # A collector restart can leave a slot between clearing and rebinding.
+            if(-not (Test-Formula $current $wanted)){
+                $otherIndex=if($first){$i-$first}else{$i+$slots}
+                if(-not $paired){throw 'chart'}
+                if($current -ne ''){
+                    if($otherIndex -ge $expected.Count){throw 'chart'}
+                    $prior='=RssChart(A2:G2,"'+$expected[$otherIndex]+'","1M",400)'
+                    if(-not (Test-Formula $current $prior)){throw 'chart'}
+                }
+                # Clear the dedicated sheet's old output before rebinding. Only the
+                # prevalidated chart formula is written. No broker/order calls.
+                $stage='chart_release'
+                Invoke-ExcelMutation $anchor 'ClearContents'
+                $sheetEnd=Get-ExcelProperty $ws 'Range' @('A1048576')
+                $bottom=Get-ExcelProperty (Get-ExcelProperty $sheetEnd 'End' @(-4162)) 'Row'
+                if($bottom -gt 2){
+                    $stage='chart_clear_output'
+                    Invoke-ExcelMutation (Get-ExcelProperty $ws 'Range' @("A3:G$bottom")) 'ClearContents'
+                }
+                $stage='chart_subscribe'
+                Invoke-ExcelMutation $anchor 'Formula2' $wanted
+                if(-not (Test-Formula (Get-ExcelProperty $anchor 'Formula2') $wanted)){throw 'chart'}
+                $result[$i].chart_status='subscribing'
+                continue
+            }
+            $pending+=@{index=$i;sheet=$ws;anchor=$anchor;formula=$wanted}
+        } catch {
+            if(-not $paired){throw}
+            $issues.Add((Get-ReadFailure $_.Exception $stage $affectedSymbol))
+        }
+    }
+    foreach($p in $pending){
+        try {
+            $i=$p.index
+            $affectedSymbol=$expected[$i]
+            $ws=$p.sheet
+            $wanted=$p.formula
+            $anchor=$p.anchor
+            $stage='chart_boundary'
+            $sheetEnd=Get-ExcelProperty $ws 'Range' @('A1048576')
+            $usedEnd=Get-ExcelProperty $sheetEnd 'End' @(-4162)
+            $bottom=Get-ExcelProperty $usedEnd 'Row'
+            # Include a guard row to detect growth after End(xlUp). Header, end marker and
+            # OHLCV all come from one Value2 call, including when the live range shrinks.
+            $endRow=[Math]::Min(1048576,[Math]::Max(2,$bottom)+1)
+            $stage='chart_snapshot'
+            $range=Get-ExcelProperty $ws 'Range' @("A1:G${endRow}")
+            $matrix=Read-Matrix $range 'Value2' $endRow 7
+            $chartStatus=Get-ChartStatus ($matrix.GetValue(1,1)) $wanted
+            $bars=@(Get-ChartBars $matrix $Rows ($endRow -gt $bottom))
+            $stage='chart_formula_after'
+            if(-not (Test-Formula (Get-ExcelProperty $anchor 'Formula2') $wanted)){throw 'chart'}
+            $result[$i].chart_status=$chartStatus
+            if(-not $paired -or $chartStatus -eq 'streaming'){$result[$i].bars=$bars}
+        } catch {
+            if(-not $paired){throw}
+            $issues.Add((Get-ReadFailure $_.Exception $stage $affectedSymbol))
+        }
+    }
+}
+
 $retryLog=[Collections.Generic.List[object]]::new()
 $retryState=@{delay_ms=0}
 try {
@@ -226,76 +299,13 @@ try {
         }
         $result+=@{symbol=$symbol;quote=$q;bars=@();chart_status='not_polled'}
     }
-    $chartIssue=$null
-    try {
-        $pending=@()
-        for($i=$first;$i -lt [Math]::Min($expected.Count,$first+$slots);$i++){
-            $symbol=$expected[$i]
-            $affectedSymbol=$symbol
-            $stage='chart_formula_before'
-            $sheetName=if($paired){"分足$($i-$first+1)"}else{$symbol}
-            $ws=Get-ExcelProperty $worksheets 'Item' @($sheetName)
-            $anchor=Get-ExcelProperty $ws 'Range' @('A1')
-            $wanted='=RssChart(A2:G2,"'+$symbol+'","1M",400)'
-            $current=Get-ExcelProperty $anchor 'Formula2'
-            # A collector restart can leave a slot between clearing and rebinding.
-            if(-not (Test-Formula $current $wanted)){
-                $otherIndex=if($first){$i-$first}else{$i+$slots}
-                if(-not $paired){throw 'chart'}
-                if($current -ne ''){
-                    if($otherIndex -ge $expected.Count){throw 'chart'}
-                    $prior='=RssChart(A2:G2,"'+$expected[$otherIndex]+'","1M",400)'
-                    if(-not (Test-Formula $current $prior)){throw 'chart'}
-                }
-                # Clear the dedicated sheet's old output before rebinding. Only the
-                # prevalidated chart formula is written. No broker/order calls.
-                $stage='chart_release'
-                Invoke-ExcelMutation $anchor 'ClearContents'
-                $sheetEnd=Get-ExcelProperty $ws 'Range' @('A1048576')
-                $bottom=Get-ExcelProperty (Get-ExcelProperty $sheetEnd 'End' @(-4162)) 'Row'
-                if($bottom -gt 2){
-                    $stage='chart_clear_output'
-                    Invoke-ExcelMutation (Get-ExcelProperty $ws 'Range' @("A3:G$bottom")) 'ClearContents'
-                }
-                $stage='chart_subscribe'
-                Invoke-ExcelMutation $anchor 'Formula2' $wanted
-                if(-not (Test-Formula (Get-ExcelProperty $anchor 'Formula2') $wanted)){throw 'chart'}
-                $result[$i].chart_status='subscribing'
-                continue
-            }
-            $pending+=@{index=$i;sheet=$ws;anchor=$anchor;formula=$wanted}
-        }
-        foreach($p in $pending){
-            $i=$p.index
-            $affectedSymbol=$expected[$i]
-            $ws=$p.sheet
-            $wanted=$p.formula
-            $anchor=$p.anchor
-            $stage='chart_boundary'
-            $sheetEnd=Get-ExcelProperty $ws 'Range' @('A1048576')
-            $usedEnd=Get-ExcelProperty $sheetEnd 'End' @(-4162)
-            $bottom=Get-ExcelProperty $usedEnd 'Row'
-            # Include a guard row to detect growth after End(xlUp). Header, end marker and
-            # OHLCV all come from one Value2 call, including when the live range shrinks.
-            $endRow=[Math]::Min(1048576,[Math]::Max(2,$bottom)+1)
-            $stage='chart_snapshot'
-            $range=Get-ExcelProperty $ws 'Range' @("A1:G${endRow}")
-            $matrix=Read-Matrix $range 'Value2' $endRow 7
-            $chartStatus=Get-ChartStatus ($matrix.GetValue(1,1)) $wanted
-            $bars=@(Get-ChartBars $matrix $Rows ($endRow -gt $bottom))
-            $stage='chart_formula_after'
-            if(-not (Test-Formula (Get-ExcelProperty $anchor 'Formula2') $wanted)){throw 'chart'}
-            $result[$i].chart_status=$chartStatus
-            if(-not $paired -or $chartStatus -eq 'streaming'){$result[$i].bars=$bars}
-        }
-    } catch {
-        if(-not $paired){throw}
-        # All quote identities, fields and values already passed validation.
-        # Retain that snapshot even if an independent chart operation failed.
-        $chartIssue=Get-ReadFailure $_.Exception $stage $affectedSymbol
-    }
+    $issues=[Collections.Generic.List[object]]::new()
+    Read-PanelCharts $issues
     $data=@{state='read';items=$result;indexes=@()}
-    if($chartIssue){$data.chart_issue=$chartIssue}
+    if($issues.Count){
+        $data.chart_issue=$issues[0]
+        $data.chart_issues=$issues.ToArray()
+    }
     Add-IndexSnapshot $data $quoteSheet $last
 } catch {
     $data=Get-ReadFailure $_.Exception $stage $affectedSymbol
