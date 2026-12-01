@@ -1,4 +1,4 @@
-"""Daily, authorization-bounded IRBANK archival prioritizing Plan A required data."""
+"""Daily, authorization-bounded IRBANK archival in the configured research order."""
 
 import argparse
 import json
@@ -110,9 +110,8 @@ def run(project):
             if enabled(root)
             else ["first5", "history"]
         )
-        supplement = json.loads((root / "acquisition-policy.json").read_bytes()).get(
-            "supplementary_acquisition", {}
-        )
+        policy = json.loads((root / "acquisition-policy.json").read_bytes())
+        supplement = policy.get("supplementary_acquisition", {})
         if supplement.get("enabled"):
             from . import irbank_supplement
 
@@ -125,6 +124,9 @@ def run(project):
                 "first5",
                 "history",
             ]
+        if policy.get("prioritize_full_jsf_history") is True:
+            phases.remove("history")
+            phases.insert(0, "history")
         phase_index = 0
         phase = phases[phase_index]
         for _ in range(len(phases) + 6):

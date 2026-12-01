@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -688,6 +688,67 @@ def holding_table(holdings: list[dict] | None) -> list:
     return [table(rows, [205, 50, 88, 92, 130, 120, CONTENT_WIDTH - 685])]
 
 
+def opening_buy_summary(packet: dict, accounts: list[dict]) -> list:
+    target = packet["next_session"]
+    story = [
+        p(f"日次レポート　{packet['asof']} 引け", "subtitle"),
+        p(f"翌営業日の買付予定　{target} 寄付", "title"),
+        Spacer(1, 10),
+    ]
+    rows = [[p(s, "head") for s in ("コード・銘柄", "寄付指値（円）")]]
+    quantities = {}
+    names = {}
+    ranks = {}
+    holdings = []
+    jst = timezone(timedelta(hours=9))
+    times = [p("指示確定日時（日本時間）", "cell"), p(" ")]
+    for col, plan in enumerate(accounts):
+        rows[0].append(p(plan.get("display_name", plan["id"]), "cell"))
+        complete = plan.get("next_plan_status") == "complete"
+        held = {h["code"] for h in plan.get("holdings") or []}
+        holdings.append(held)
+        stamp = (plan.get("next_decision") or {}).get("recorded_at")
+        recorded = datetime.fromisoformat(stamp) if complete and stamp else None
+        when = recorded.astimezone(jst).strftime("%m/%d %H:%M:%S") if recorded else "未確認"
+        times.append(p(when, "cell"))
+        for buy in plan.get("planned_buys") or []:
+            if not complete or buy["status"] != "conditional":
+                continue
+            key = (buy["code"], buy.get("limit_price"))
+            names[key] = buy["name"]
+            ranks[key] = min(ranks.get(key, float("inf")), buy.get("rank") or float("inf"))
+            quantities[key, col] = money(buy["shares"], decimals=0) + "株"
+    for key in sorted(names, key=lambda k: (ranks[k], k[0], k[1] or 0)):
+        code, limit = key
+        row = [p(f"{code}　{names[key]}"), p(f"{limit:,.12g}" if limit else "未確認", "right")]
+        for col, plan in enumerate(accounts):
+            if plan.get("next_plan_status") != "complete":
+                value = "未確定"
+            else:
+                value = quantities.get((key, col), "保有中" if code in holdings[col] else "—")
+            row.append(p(value, "right"))
+        rows.append(row)
+    rows.append(times)
+    widths = [162, 84] + [(CONTENT_WIDTH - 246) / len(accounts)] * len(accounts)
+    story += [table(rows, widths), Spacer(1, 9)]
+    if not names:
+        confirmed = all(plan.get("next_plan_status") == "complete" for plan in accounts)
+        story.append(
+            p(
+                "全口座の新規買付予定なし"
+                if confirmed
+                else "確認済みの買付予定はありません。未確定口座は確定後に反映します。"
+            )
+        )
+    story.append(
+        p(
+            "株数は各口座の寄付指値注文の予定数量です。「—」は該当指値の新規買付予定なし。寄付価格や受信板の状況により、未約定・部分約定となる場合があります。",
+            "small",
+        )
+    )
+    return story
+
+
 def buys_table(plan: dict, packet: dict) -> list:
     buys = plan.get("planned_buys")
     if buys is None or (
@@ -905,6 +966,14 @@ def render_report(packet: dict, period: str, output: Path) -> dict:
     chart_dir.mkdir(parents=True, exist_ok=True)
     chart_paths = []
     story = overview(packet, period)
+    if period == "day":
+        accounts = [
+            packet["plans"][key]
+            for key in plan_order(packet)
+            if packet["plans"][key].get("adapter") in ("plan_b_v21", "plan_c500")
+        ]
+        if accounts:
+            story = [*opening_buy_summary(packet, accounts), PageBreak(), *story]
     for key in plan_order(packet):
         plan = packet.get("plans", {}).get(key, {})
         chart = make_chart(key, plan, metrics(plan, "inception"), CONTENT_WIDTH, 150)

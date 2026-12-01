@@ -269,9 +269,12 @@ def test_paid_expiry_prevents_even_usage_or_supplement_http(tmp_path):
         client.close()
 
 
-def test_supplement_starts_only_after_required_data(tmp_path, monkeypatch):
+@pytest.mark.parametrize("full_history_first", [False, True])
+def test_supplement_starts_only_after_required_data(tmp_path, monkeypatch, full_history_first):
     root = tmp_path / "data/irbank_jsf"
     policy = paid_policy(root)
+    if full_history_first:
+        policy["prioritize_full_jsf_history"] = True
     policy["priority_plan"] = {"mode": priority.MODE}
     policy["supplementary_acquisition"] = {"enabled": True, "authorized_at": "fixture"}
     jsf.save(root / "acquisition-policy.json", policy)
@@ -288,13 +291,9 @@ def test_supplement_starts_only_after_required_data(tmp_path, monkeypatch):
     monkeypatch.setattr(jsf, "run", run)
     monkeypatch.setattr(irbank_supplement, "run", run)
     assert daily.run(tmp_path)["state"] == "archive_complete"
-    assert phases == [
-        "first5_required",
-        "history_required",
-        *irbank_supplement.PHASES,
-        "first5",
-        "history",
-    ]
+    rest = ["first5_required", "history_required", *irbank_supplement.PHASES, "first5"]
+    expected = ["history", *rest] if full_history_first else [*rest, "history"]
+    assert phases == expected
 
 
 def test_missing_paid_authorization_cannot_extend_dates_with_lower_budget(tmp_path):

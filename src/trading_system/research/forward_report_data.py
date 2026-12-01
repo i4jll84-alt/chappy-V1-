@@ -736,6 +736,7 @@ def _planned(reader, plan, state, next_day, master):
                 prev_close=number(pick["prev_close"])
                 if pick.get("prev_close") is not None
                 else None,
+                limit_price=number(pick["limit_price"]) if pick.get("limit_price") else None,
                 rank=pick.get("rank"),
                 target=next_day,
                 status="canceled_stopped"
