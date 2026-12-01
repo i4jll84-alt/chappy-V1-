@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from trading_system.brokers.locking import single_writer
+from trading_system.rakuten_board_capture import BoardReader, capture_board, save_board_samples
 from trading_system.research.bar_quality import (
     initialize_quality,
     record_empty_regression,
@@ -205,6 +206,11 @@ def initialize(db):
     # Let saved-data readers coexist with the intraday acquisition writer.
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS rakuten_board_samples(
+            id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, known_at TEXT NOT NULL,
+            fields_json TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS rakuten_board_samples_symbol_known
+            ON rakuten_board_samples(symbol,known_at);
         CREATE TABLE IF NOT EXISTS frames(
             id INTEGER PRIMARY KEY, started_at TEXT, known_at TEXT, state TEXT, raw_gzip BLOB);
         CREATE TABLE IF NOT EXISTS quotes(
@@ -264,6 +270,7 @@ def save(db, symbols, data, start, end, *, annotate_quality=True):
                 gzip.compress(canonical(data).encode(), mtime=0),
             ),
         ).lastrowid
+        counts.update(save_board_samples(db, data.get("rakuten_board"), start, end))
         if state == "read":
             for index in data.get("indexes", []):
                 fields = index["fields"]
@@ -396,6 +403,7 @@ def run(
     sleep=time.sleep,
     opener=None,
     reader=capture,
+    board_reader=None,
 ):
     start_day = datetime.fromtimestamp(requested / 1e9, JST)
     cutoff = start_day.replace(hour=15, minute=59, second=0, microsecond=0)
@@ -447,6 +455,7 @@ def run(
             status(state="starting", frames=0)
             (opener or os.startfile)(str(book))
             db = sqlite3.connect(root / "research.sqlite")
+            board_feed = board_reader or BoardReader(root.parent.parent)
             try:
                 initialize(db)
                 count = 0
@@ -464,6 +473,7 @@ def run(
                 recovery = None
                 while not (reason := stopped()):
                     begin = clock()
+                    board_data = capture_board(root.parent.parent, begin, board_feed)
                     rows = 420 if one_pass or count >= next_full else 12
                     if paired:
                         rows = 420 if batch_attempts == 0 or len(batches) > 1 else rows
@@ -474,6 +484,7 @@ def run(
                         }
                     else:
                         data = {**reader(book, symbols, rows), "requested_rows": rows}
+                    data["rakuten_board"] = board_data
                     result = save(db, symbols, data, begin, clock())
                     success = result["state"] == "read"
                     if success and data.get("index_issue"):
@@ -608,6 +619,7 @@ def run(
                     frames=count,
                 )
             finally:
+                board_feed.close()
                 db.close()
                 if paired and opener is None:
                     # Generated research book only. Release today's chart subscriptions.

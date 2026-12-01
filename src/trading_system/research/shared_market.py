@@ -292,7 +292,10 @@ def latest_asof(db, when):
     ).fetchall()
 
 
-def publish(project, day):
+def publish(project, day, *, sources=("rakuten", "mufg_esmart")):
+    """Rebuild retained observations; both sources are available for historical replay."""
+    if not sources or not set(sources) <= {"rakuten", "mufg_esmart"}:
+        raise ValueError("invalid_shared_market_sources")
     root = project / "data"
     target = root / "research/shared-market"
     target.mkdir(parents=True, exist_ok=True)
@@ -331,6 +334,8 @@ def publish(project, day):
             """)
             with db:
                 for label, path, loader in paths:
+                    if label not in sources:
+                        continue
                     exists = path.is_file()
                     if exists:
                         with closing(sqlite3.connect(Path(tmp) / (label + ".sqlite"))) as snap:
@@ -356,11 +361,13 @@ def publish(project, day):
 
 
 def after_stop(project, day, broker):
-    """A concurrent second finisher publishes again, including both final commits."""
+    """Active end-of-day publication uses only the remaining Rakuten recorder."""
+    if broker != "rakuten":
+        raise ValueError("kabu_operation_retired")
     target = project / "data/research/shared-market"
     for attempt in range(61):
         try:
-            path = publish(project, day)
+            path = publish(project, day, sources=("rakuten",))
             result = {"state": "published", "file": path.name}
             break
         except ValueError as exc:

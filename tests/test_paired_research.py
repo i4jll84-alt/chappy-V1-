@@ -100,10 +100,8 @@ def test_both_batches_publish_observations_without_fixed_rule_trades(tmp_path):
     assert not (output / "comparison-status.json").exists()
 
 
-@pytest.mark.parametrize("broker", ["rakuten", "mufg_esmart"])
-def test_publication_retries_storage_without_starting_retired_comparison(
-    tmp_path, monkeypatch, broker
-):
+def test_publication_retries_storage_without_starting_retired_comparison(tmp_path, monkeypatch):
+    broker = "rakuten"
     day = date(2020, 11, 17)
     roster(tmp_path / "data/rss-panel", day, 0)
     output = tmp_path / "data/research/shared-market"
@@ -111,7 +109,8 @@ def test_publication_retries_storage_without_starting_retired_comparison(
     monkeypatch.setattr(shared_market.time, "sleep", lambda _: None)
     attempts = []
 
-    def publish(project, session):
+    def publish(project, session, *, sources):
+        assert sources == ("rakuten",)
         attempts.append((project, session))
         if len(attempts) == 1:
             raise ValueError("broker_state_already_open")
@@ -124,6 +123,12 @@ def test_publication_retries_storage_without_starting_retired_comparison(
     assert status["state"] == "published" and status["date"] == str(day)
     assert not (output / "comparison-status.json").exists()
     assert not (tmp_path / "data/research/paired-comparison").exists()
+
+
+def test_retired_source_cannot_publish_at_shutdown(tmp_path):
+    with pytest.raises(ValueError, match="kabu_operation_retired"):
+        shared_market.after_stop(tmp_path, date(2026, 12, 2), "mufg_esmart")
+    assert not (tmp_path / "data").exists()
 
 
 def test_subscribing_is_not_a_bar_sample(tmp_path, monkeypatch):

@@ -140,6 +140,8 @@ def brief_status(report):
         "no_buy_reason",
         "execution_model",
         "last_broker_session",
+        "last_broker_model",
+        "unresolved_board_orders",
         "broker_symbols_requested",
         "broker_symbols_observed",
         "regime_reason",
@@ -271,13 +273,22 @@ def run_due(project, *, now=None, recovery_signal=None, account_ids=None):
                     retire_previous_c(root, spec, current_time())
                     enrollment = book / "enrollment.json"
                     enrolled = enrollment.exists()
+                    enrollment_spec = spec
+                    if plan.get("rakuten_from") and "execution_model" in spec:
+                        # The signed enrollment records the model on the original start date.
+                        from trading_system.research import plan_c500
+
+                        _, original_source = plan_c500.account_options(plan)["broker_transition"]
+                        enrollment_spec = dict(spec, execution_model=original_source.MODEL)
                     if enrolled:
-                        if read(enrollment)["spec"] != spec:
+                        if read(enrollment)["spec"] != enrollment_spec:
                             raise ValueError("account_terms_changed")
                     options_for = getattr(adapter, "account_options", None)
                     options = options_for(plan) if options_for is not None else {}
                     if not enrolled:
-                        save(enrollment, {"spec": spec, "registered_at": now.isoformat()})
+                        save(
+                            enrollment, {"spec": enrollment_spec, "registered_at": now.isoformat()}
+                        )
                     recover_plan = getattr(adapter, "recover_morning", None)
                     current = current_time()
                     if (

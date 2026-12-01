@@ -208,72 +208,6 @@ def test_missing_capture_and_unobserved_stop_hold_the_account(tmp_path):
     )
 
 
-def test_c500_watchlist_keeps_shared_panel_and_records_every_omission(tmp_path):
-    base = [str(i) for i in range(1000, 1031)]
-    assert board.capture_list(tmp_path, DAY, base) == (base, [], False)
-    wanted = [*range(1031, 1052), 1000]
-    decision = dict(
-        strategy=plan_c500.VERSION,
-        target=DAY,
-        native=dict(positions=[]),
-        ranked=[dict(code=f"{i}0") for i in wanted],
-    )
-    source = tmp_path / "data/plan-forward/accounts"
-    write(source / "C500/sessions" / DAY / "decision.json", decision)
-    assert board.capture_list(tmp_path, DAY, base) == (base, [], False)
-    write(source / "C500M/sessions" / DAY / "decision.json", decision)
-    allowed, omitted, frozen = board.capture_list(tmp_path, DAY, base)
-    assert frozen and allowed == [str(i) for i in range(1000, 1050)]
-    assert omitted == ["1050", "1051"]
-
-
-def test_collector_requests_c500_alongside_shared_panel_with_a_single_token(tmp_path):
-    import httpx
-
-    from trading_system.brokers.mufg_esmart.market_data import Client
-
-    now = datetime.fromisoformat(at("08:30:00"))
-    base = ["7203", *[str(i) for i in range(1000, 1030)]]
-    write(tmp_path / "data/rss-panel/panel.json", dict(version=1, symbols=[s + ".T" for s in base]))
-    write(
-        tmp_path / "data/plan-forward/accounts/C500M/sessions" / DAY / "decision.json",
-        dict(
-            strategy=plan_c500.VERSION,
-            target=DAY,
-            native=dict(positions=[]),
-            ranked=[dict(code=CODE)],
-        ),
-    )
-    requested = []
-
-    def backend(req):
-        requested.append((req.method, req.url.path))
-        if req.url.path.endswith("/token"):
-            return httpx.Response(200, json=dict(ResultCode=0, Token="fixture-token"))
-        return httpx.Response(200, json=dict(Symbol=req.url.path.split("/")[-1][:4], Exchange=1))
-
-    kabu_study.run(
-        tmp_path,
-        int(now.timestamp() * 1e9),
-        "none",
-        one_pass=True,
-        clock=lambda: now,
-        sleep=lambda _: None,
-        prompt=lambda *_, **kw: "fixture1",
-        listener_ready=lambda: True,
-        client_factory=lambda password, **kw: Client(
-            password, transport_factory=lambda: httpx.MockTransport(backend), **kw
-        ),
-    )
-    assert requested == [
-        ("POST", "/kabusapi/token"),
-        *[("GET", f"/kabusapi/board/{s}@1") for s in [*base, CODE[:4]]],
-    ]
-    status = read(tmp_path / "data/mufg-panel/status.json")
-    assert status["target_symbols"] == status["board_reads"] == 32
-    assert not status["c500_capacity_omissions"]
-
-
 @pytest.mark.parametrize(("rate", "expected_stop"), [(0.20, 800.8), (0.10, 900.9)])
 def test_hard_floor_daily_cash_and_following_gap(tmp_path, rate, expected_stop):
     project = Path(__file__).resolve().parents[1]
@@ -393,28 +327,3 @@ def test_capped_board_account_books_partial_fill_fees_and_exit_reason(tmp_path, 
     assert sum(f["fee"] for f in closed["fees"]) == pytest.approx(115)
     assert closed["account"]["cash"] == pytest.approx(cap - 10400 - 115)
     assert closed["account"]["positions"] == {}
-
-
-def test_board_collector_unions_both_accounts_and_waits_for_second_decision(tmp_path):
-    keys = ["C500M", "C500M_SL10"]
-    cfg = {
-        "plans": [
-            dict(id=k, adapter="plan_c500", execution_model=board.MODEL, stage="active")
-            for k in keys
-        ]
-    }
-    write(tmp_path / "config/forward-plans.json", cfg)
-    books = tmp_path / "data/plan-forward/accounts"
-    for key, code in zip(keys, ["12340", "56780"], strict=True):
-        write(
-            books / key / "sessions" / DAY / "decision.json",
-            dict(
-                target=DAY,
-                strategy=plan_c500.VERSION,
-                native=dict(positions=[dict(code5=code)]),
-                picks=[dict(code="72030")],
-            ),
-        )
-        allowed, omitted, frozen = board.capture_list(tmp_path, DAY, ["7203"])
-        assert not omitted and frozen == (key == keys[-1])
-    assert allowed == ["7203", "1234", "5678"]

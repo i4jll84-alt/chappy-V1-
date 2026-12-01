@@ -1,1 +1,1 @@
-"""Phase 1 disconnected adapter."""
+"""Historical board decoding utilities; operational broker integration was removed."""

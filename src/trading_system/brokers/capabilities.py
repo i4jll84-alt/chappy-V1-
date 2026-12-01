@@ -36,7 +36,6 @@ class Capability(Input):
 SOURCES = {
     "rakuten": "https://marketspeed.jp/ms2_rss/onlinehelp/ohm_002/ohm_002_06.html",
     "tachibana": "https://www.e-shiten.jp/api/",
-    "mufg_esmart": "https://kabucom.github.io/kabusapi/reference/",
 }
 
 

@@ -562,3 +562,16 @@ def test_closed_lunch_and_missing_calendar_fail_closed(tmp_path):
         assert p.gateway.order_inventory() == []
     finally:
         p.close()
+
+
+def test_retired_broker_is_excluded_from_selection_and_doctor(capsys):
+    assert "mufg_esmart" not in BROKERS
+    with pytest.raises(ValueError):
+        Trading(broker="mufg_esmart")
+    legacy = {**Config().brokers, "mufg_esmart": BrokerSetting(enabled=False)}
+    with pytest.raises(ValueError):
+        Config(brokers=legacy)
+    with pytest.raises(Unavailable, match="retired"):
+        vendor_adapter(Account(broker="mufg_esmart", account_id="history"))
+    assert main(["doctor"]) == 0
+    assert "mufg_esmart" not in capsys.readouterr().out

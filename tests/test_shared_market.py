@@ -88,3 +88,23 @@ def test_shared_export_keeps_empty_versions_and_quality_detection_times(tmp_path
             "SELECT source_id,o,volume FROM minute_bars WHERE symbol='7203' "
             "AND bar_at='2026-11-04T00:09:00.000000+00:00' ORDER BY source_id"
         ).fetchall() == [(1, 100, 500), (2, None, 0)]
+
+
+def test_active_after_stop_uses_rakuten_without_reading_retained_kabu(tmp_path):
+    from trading_system.research.shared_market import after_stop
+
+    root = tmp_path / "data/rss-panel"
+    root.mkdir(parents=True)
+    with closing(sqlite3.connect(root / "research.sqlite")) as db:
+        research_panel.initialize(db)
+        research_panel.save(db, CODES, sample(), T, T)
+    old = tmp_path / "data/mufg-panel/research.sqlite"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"retained-invalid-sqlite-must-not-be-read")
+    before = old.read_bytes()
+    after_stop(tmp_path, T.date(), "rakuten")
+    published = tmp_path / "data/research/shared-market" / (T.date().isoformat() + ".sqlite")
+    with closing(sqlite3.connect(published)) as db:
+        assert db.execute("SELECT source FROM sources").fetchall() == [("rakuten",)]
+        assert db.execute("SELECT count(*) FROM quotes").fetchone() == (31,)
+    assert old.read_bytes() == before

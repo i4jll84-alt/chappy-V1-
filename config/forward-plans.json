@@ -35,15 +35,16 @@
     },
     {
       "id": "C500M",
-      "name": "三菱UFJ板",
+      "name": "楽天RSS板",
       "stage": "active",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-11-27",
       "capital": 5000000,
       "hard_stop_loss_pct": null,
-      "execution_model": "mufg_esmart_board_v1",
-      "display_name": "B（受信板）"
+      "execution_model": "rakuten_rss_board_v1",
+      "display_name": "B（受信板）",
+      "rakuten_from": "2026-12-02"
     },
     {
       "id": "B_SL20",
@@ -71,15 +72,16 @@
     },
     {
       "id": "C500M_SL10",
-      "name": "三菱UFJ板・固定10%損切り",
+      "name": "楽天RSS板・固定10%損切り",
       "stage": "active",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-12-01",
       "capital": 5000000,
       "hard_stop_loss_pct": 0.1,
-      "execution_model": "mufg_esmart_board_v1",
-      "display_name": "B（受信板・10%損切り）"
+      "execution_model": "rakuten_rss_board_v1",
+      "display_name": "B（受信板・10%損切り）",
+      "rakuten_from": "2026-12-02"
     },
     {
       "id": "C",
@@ -118,5 +120,8 @@
     "receipt_cutoff": "08:15",
     "observation_start": "2026-12-02",
     "observation_end": "2026-12-29"
+  },
+  "rakuten_board": {
+    "ordinary_quote_policy": "observed_non_special"
   }
 }

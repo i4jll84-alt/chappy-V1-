@@ -3,48 +3,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
-from trading_system.brokers.mufg_esmart import account_inquiry as inquiry
 from trading_system.plan_retirement import retire_for_v21
 from trading_system.research import a0_5, plan_b_v21
 from trading_system.research.swing_forward import read, write
-
-
-def test_read_cash_account_without_persisting_identifiers():
-    responses = iter(
-        [
-            {"ResultCode": 0, "Token": "dummy"},
-            {"StockAccountWallet": 750000},
-            [{"Symbol": "1111", "LeavesQty": 100}],
-            [{"Symbol": "2222", "State": 3}, {"Symbol": "3333", "State": 5}],
-        ]
-    )
-    calls = []
-
-    def fixture(request):
-        calls.append((request.method, str(request.url)))
-        return httpx.Response(200, json=next(responses))
-
-    result = inquiry.query("local", transport=httpx.MockTransport(fixture))
-    assert result["status"] == "complete" and result["cash_buying_power_yen"] == 750000
-    assert result["held_symbols"] == ["1111"] and result["open_order_symbols"] == ["2222"]
-    assert calls == [
-        ("POST", inquiry.BASE + "/token"),
-        *(("GET", inquiry.BASE + p) for p in inquiry.ROUTES),
-    ]
-    assert "dummy" not in str(result)
-
-
-def test_read_failure_never_claims_flat_or_sufficient():
-    result = inquiry.query("local", transport=httpx.MockTransport(lambda _: httpx.Response(401)))
-    assert result["status"] == "incomplete" and "held_symbols" not in result
-    guard = inquiry.InquiryTransport(
-        httpx.MockTransport(lambda _: pytest.fail("request escaped guard"))
-    )
-    with pytest.raises(inquiry.ProbeError):
-        guard.handle_request(httpx.Request("POST", inquiry.BASE + "/sendorder"))
 
 
 def test_retirement_is_recoverable_and_native_account_stays_off(tmp_path):

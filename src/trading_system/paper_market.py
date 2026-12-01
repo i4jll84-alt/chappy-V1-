@@ -48,31 +48,41 @@ def rss_quotes(payload, now):
 
 
 def board_quotes(project, codes, now):
-    path = project / "data/mufg-panel/research.sqlite"
+    """Latest saved RSS trade for valuation, independent of book fill qualification."""
+    from trading_system.research import c500_mufg as shared
+    from trading_system.research import c500_rakuten as rss
+
+    path = project / "data/rss-panel/research.sqlite"
     if not codes or not path.is_file():
         return {}
     result = {}
     start = now.astimezone(JST).replace(hour=0, minute=0, second=0, microsecond=0)
     bounds = start.astimezone(UTC).isoformat(), now.astimezone(UTC).isoformat()
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)
+    ) as db:
         for code in codes:
-            row = db.execute(
-                "SELECT price,trade_time,known_at FROM samples WHERE symbol=? "
-                "AND known_at BETWEEN ? AND ? AND operation='board' AND http_status=200 "
-                "AND quality IN ('observed_book','incomplete_or_crossed_book') "
-                "AND price>0 AND trade_time IS NOT NULL ORDER BY known_at DESC,id DESC LIMIT 1",
+            if not CODE.fullmatch(code):
+                continue
+            rows = db.execute(
+                "SELECT known_at,fields_json FROM rakuten_board_samples WHERE symbol=? "
+                "AND known_at BETWEEN ? AND ? ORDER BY known_at DESC,id DESC",
                 (code[:4], *bounds),
-            ).fetchone()
-            if row:
+            )
+            for known_at, raw in rows:
                 try:
-                    at = datetime.fromisoformat(row[1])
-                    known = datetime.fromisoformat(row[2])
-                    if at.utcoffset() is None or known.utcoffset() is None:
+                    known = shared.timestamp(known_at)
+                    if known is None or known > now:
                         continue
-                    at = at.astimezone(JST)
-                    price = positive(row[0])
-                    if price and at >= start and known <= now and valid_trade(at, known):
-                        result[code] = Quote(price, at, "三菱UFJ板")
+                    fields = json.loads(raw)
+                    if not isinstance(fields, dict):
+                        continue
+                    board = rss._normalize(fields, code[:4], start.date().isoformat(), known)
+                    trade = shared.receipt(board, "CurrentPrice", known, start.date().isoformat())
+                    if trade:
+                        at, price = trade
+                        result[code] = Quote(positive(price), at, "楽天RSS保存値")
+                        break
                 except (TypeError, ValueError, OverflowError):
                     continue
     return result

@@ -99,9 +99,17 @@ def acquire(project, day, dates, asof, slot, cutoff, clock):
 
 
 def board_stats(project, day, lo, hi):
-    dbpath = project / "data/mufg-panel/research.sqlite"
+    registry = project / "config/forward-plans.json"
+    rakuten = registry.is_file() and any(
+        p.get("execution_model") == "rakuten_rss_board_v1" and p.get("rakuten_from", "") <= day
+        for p in catalog(project)
+        if p["stage"] == "active"
+    )
+    source = "rakuten_rss" if rakuten else "mufg_esmart"
+    folder = "rss-panel" if rakuten else "mufg-panel"
+    dbpath = project / "data" / folder / "research.sqlite"
     if not dbpath.is_file():
-        return {"state": "missing"}
+        return {"state": "missing", "source": source}
     with closing(
         sqlite3.connect(dbpath.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     ) as db:
@@ -110,14 +118,30 @@ def board_stats(project, day, lo, hi):
             datetime.fromisoformat(day + "T" + clock + ":00+09:00").astimezone(UTC).isoformat()
             for clock in (lo, hi)
         )
-        symbols = [row[0] for row in db.execute("SELECT DISTINCT symbol FROM samples")]
+        if rakuten:
+            from trading_system.research.c500_rakuten import capture_codes
+
+            symbols = capture_codes(project, day)
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rakuten_board_samples'"
+            ).fetchone():
+                return dict(state="missing", source=source, requested_symbols=symbols)
+            query = (
+                "SELECT symbol,known_at,NULL,NULL FROM rakuten_board_samples WHERE symbol=? "
+                "AND known_at>=? AND known_at<? ORDER BY known_at"
+            )
+        else:
+            symbols = [row[0] for row in db.execute("SELECT DISTINCT symbol FROM samples")]
+            query = (
+                "SELECT symbol,known_at,started_at,http_status FROM samples "
+                "WHERE symbol=? AND operation='board' AND known_at>=? AND known_at<? "
+                "ORDER BY known_at"
+            )
         rows = (
             row
             for symbol in symbols
             for row in db.execute(
-                "SELECT symbol,known_at,started_at,http_status FROM samples "
-                "WHERE symbol=? AND operation='board' AND known_at>=? AND known_at<? "
-                "ORDER BY known_at",
+                query,
                 (symbol, begin, end),
             )
         )
@@ -133,18 +157,27 @@ def board_stats(project, day, lo, hi):
         last = {}
         for symbol, known, started, http in rows:
             stamp = datetime.fromisoformat(known)
-            duration = (stamp - datetime.fromisoformat(started)).total_seconds()
             status["samples"] += 1
-            status["http_429"] += http == 429
-            status["http_failures"] += http != 200
-            status["max_response_seconds"] = max(status["max_response_seconds"] or 0, duration)
+            if not rakuten:
+                duration = (stamp - datetime.fromisoformat(started)).total_seconds()
+                status["http_429"] += http == 429
+                status["http_failures"] += http != 200
+                status["max_response_seconds"] = max(status["max_response_seconds"] or 0, duration)
             if symbol in last:
                 delta = (stamp - last[symbol]).total_seconds()
                 status["gaps_over_60s"] += delta > 60
                 status["max_gap_seconds"] = max(status["max_gap_seconds"] or 0, delta)
             first_seen = min(first_seen or stamp, stamp)
             last[symbol] = stamp
+    if rakuten:
+        status.update(
+            requested_symbols=symbols,
+            missing_symbols=sorted(set(symbols) - last.keys()),
+            http_429=None,
+            http_failures=None,
+        )
     return dict(
+        source=source,
         state="observed" if last else "no_samples",
         symbols=len(last),
         first_at=first_seen.isoformat() if first_seen else None,

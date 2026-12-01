@@ -70,22 +70,46 @@ def test_quotes_accept_market_time_only_and_label_stale():
 
 
 def test_board_checks_both_market_and_receipt_times(tmp_path):
-    root = tmp_path / "data/mufg-panel"
+    root = tmp_path / "data/rss-panel"
     root.mkdir(parents=True)
     with sqlite3.connect(root / "research.sqlite") as db:
         db.execute(
-            "CREATE TABLE samples (id INTEGER PRIMARY KEY,symbol,operation,known_at,"
-            "http_status,quality,trade_time,price)"
+            "CREATE TABLE rakuten_board_samples ("
+            "id INTEGER PRIMARY KEY,symbol,known_at,fields_json)"
         )
         for code, minute, received in (("123A", 13, 14), ("3456", 16, 14), ("5678", 14, 18)):
+            fields = {
+                "銘柄コード": code,
+                "市場コード": "T",
+                "現在日付": "2026-12-01",
+                "現在値": 100,
+                "現在値詳細時刻": f"09:{minute}:00",
+                "_capture": dict(
+                    requested_symbol=code + ".T",
+                    formula_verified=True,
+                    excel_ready=True,
+                    calculation_done=True,
+                    error_fields=[],
+                ),
+            }
             db.execute(
-                "INSERT INTO samples VALUES(NULL,?,'board',?,200,'observed_book',?,100)",
-                (code, f"2026-12-01T00:{received}:00+00:00", f"2026-12-01T09:{minute}:00+09:00"),
+                "INSERT INTO rakuten_board_samples VALUES(NULL,?,?,?)",
+                (code, f"2026-12-01T00:{received}:00+00:00", json.dumps(fields)),
             )
     result = market.board_quotes(tmp_path, ["123A0", "34560", "56780"], NOW)
     assert set(result) == {"123A0"}
+    assert result["123A0"].source == "楽天RSS保存値"
     new = market.Quote(D(110), NOW, "楽天RSS")
     assert market.latest_quote(holding(), result, {"123A0": new}) == new
+
+
+def test_legacy_mufg_database_is_not_an_active_holdings_fallback(tmp_path):
+    root = tmp_path / "data/mufg-panel"
+    root.mkdir(parents=True)
+    with sqlite3.connect(root / "research.sqlite") as db:
+        db.execute("CREATE TABLE samples (id INTEGER PRIMARY KEY,symbol,price)")
+        db.execute("INSERT INTO samples VALUES(1,'123A',9999)")
+    assert market.board_quotes(tmp_path, ["123A0"], NOW) == {}
 
 
 def test_candles_keep_gaps_reject_conflicts_and_exclude_future():

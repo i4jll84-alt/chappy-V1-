@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from . import a0_5_inputs as saved
-from . import c500_mufg, plan_b_v21
+from . import c500_mufg, c500_rakuten, plan_b_v21
 from .swing_forward import read
 
 VERSION = "c500-topix25-sector3-v1"
@@ -303,13 +303,33 @@ def account_options(plan):
     model = plan.get(
         "execution_model", c500_mufg.MODEL if plan["id"] == c500_mufg.ACCOUNT_ID else "daily_bar_v1"
     )
-    return {
-        **plan_b_v21.account_options(plan),
-        "broker": {"daily_bar_v1": None, c500_mufg.MODEL: c500_mufg}[model],
-    }
+    sources = {"daily_bar_v1": None, c500_mufg.MODEL: c500_mufg, c500_rakuten.MODEL: c500_rakuten}
+    options = dict(**plan_b_v21.account_options(plan), broker=sources[model])
+    if "rakuten_from" in plan:
+        from datetime import date
+
+        day = plan["rakuten_from"]
+        if (
+            model != c500_rakuten.MODEL
+            or date.fromisoformat(day).isoformat() != day
+            or day <= plan["start"]
+        ):
+            raise ValueError("invalid_rakuten_cutover")
+        options["broker_transition"] = (day, c500_mufg)
+    return options
 
 
-def advance(project, book, *, start, capital, now, broker=None, hard_stop_loss_pct=None):
+def advance(
+    project,
+    book,
+    *,
+    start,
+    capital,
+    now,
+    broker=None,
+    broker_transition=None,
+    hard_stop_loss_pct=None,
+):
     summary = plan_b_v21.advance(
         project,
         book,
@@ -318,6 +338,7 @@ def advance(project, book, *, start, capital, now, broker=None, hard_stop_loss_p
         now=now,
         entry_profile=C500Entries,
         broker=broker,
+        broker_transition=broker_transition,
         hard_stop_loss_pct=hard_stop_loss_pct,
     )
     summary["capital_allocation"] = capital_allocation(summary["nav"], summary["cash"])
