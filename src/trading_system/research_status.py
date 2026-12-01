@@ -70,10 +70,7 @@ def active_status(broker, data, now):
                 f"本日{today}件／過去{unresolved - today}件）。"
                 "原本保存・取得は継続中。無約定と扱わず、日足との照合が必要です。"
             )
-        text = panel_read_status(data, local, saved, total)
-        if unresolved:
-            text += f" 過去の分足{unresolved}件は価格が空欄に変わり、未解消です。"
-        return text
+        return panel_read_status(data, local, saved, total)
 
     clock = local.time()
     preopen = clock < time(9)
