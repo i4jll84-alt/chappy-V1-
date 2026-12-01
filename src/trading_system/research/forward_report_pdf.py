@@ -45,6 +45,7 @@ def plan_order(packet):
         ("A", "B"),
         ("A", "B", "C500"),
         ("A", "B", "C500", "C500M"),
+        ("A", "B", "C500", "C500M", "B_SL20", "C500_SL10", "C500M_SL10"),
     ):
         raise ValueError("invalid report plan order")
     return ids

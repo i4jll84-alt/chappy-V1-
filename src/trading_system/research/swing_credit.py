@@ -93,12 +93,12 @@ def tokyo(body):
     return tse
 
 
-def capture(root, day):
-    destination = root / "data/swing-forward/credit" / day
+def capture(root, day, *, archive=None):
+    destination = (archive or root / "data/swing-forward/credit") / day
     manifest = destination / "manifest.json"
     with single_writer(destination):
         if manifest.exists():
-            read_credit(root, day, datetime.now(UTC))
+            read_credit(root, day, datetime.now(UTC), archive=archive)
             return "already_acquired"
         if any(
             (root / "data" / s / "STOP").exists()
@@ -135,8 +135,8 @@ def capture(root, day):
         return "acquired"
 
 
-def read_credit(root, day, cutoff):
-    folder = root / "data/swing-forward/credit" / day
+def read_credit(root, day, cutoff, *, archive=None):
+    folder = (archive or root / "data/swing-forward/credit") / day
     meta = json.loads((folder / "manifest.json").read_bytes())
     if meta["date"] != day or datetime.fromisoformat(meta["available_at"]) > cutoff:
         raise ValueError("credit_unavailable_at_cutoff")

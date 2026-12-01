@@ -300,10 +300,16 @@ class C500Entries:
 
 
 def account_options(plan):
-    return {"broker": {"C500": None, c500_mufg.ACCOUNT_ID: c500_mufg}[plan["id"]]}
+    model = plan.get(
+        "execution_model", c500_mufg.MODEL if plan["id"] == c500_mufg.ACCOUNT_ID else "daily_bar_v1"
+    )
+    return {
+        **plan_b_v21.account_options(plan),
+        "broker": {"daily_bar_v1": None, c500_mufg.MODEL: c500_mufg}[model],
+    }
 
 
-def advance(project, book, *, start, capital, now, broker=None):
+def advance(project, book, *, start, capital, now, broker=None, hard_stop_loss_pct=None):
     summary = plan_b_v21.advance(
         project,
         book,
@@ -312,6 +318,7 @@ def advance(project, book, *, start, capital, now, broker=None):
         now=now,
         entry_profile=C500Entries,
         broker=broker,
+        hard_stop_loss_pct=hard_stop_loss_pct,
     )
     summary["capital_allocation"] = capital_allocation(summary["nav"], summary["cash"])
     return summary

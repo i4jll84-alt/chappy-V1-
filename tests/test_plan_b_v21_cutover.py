@@ -81,7 +81,7 @@ def test_decision_crossing_open_drops_all_new_instructions(monkeypatch):
         lambda *a: dict(credit_ready=True, native={"updated": True}, orders=[{}]),
     )
     decision = plan_b_v21.prepare(
-        None,
+        Path(__file__).resolve().parents[1],
         None,
         prev,
         3000000,

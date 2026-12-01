@@ -80,7 +80,12 @@ def catalog(project):
 
 
 def account_spec(plan):
-    return {key: plan[key] for key in ("id", "adapter", "version", "start", "capital")}
+    spec = {key: plan[key] for key in ("id", "adapter", "version", "start", "capital")}
+    if plan.get("hard_stop_loss_pct") is not None:
+        spec.update(
+            hard_stop_loss_pct=plan["hard_stop_loss_pct"], execution_model=plan["execution_model"]
+        )
+    return spec
 
 
 def marked_plans(report):
@@ -211,7 +216,25 @@ td:first-child,th:first-child{{text-align:left}}th{{background:#eff4f6}}div{{ove
     atomic_write(root / "summary.html", html.encode(), sharing_retries=3)
 
 
-def run_due(project, *, now=None, recovery_signal=None):
+def summary_status(plans):
+    statuses = {r["status"] for r in plans.values()}
+    if "error" in statuses or any(
+        r.get("morning_recovery", {}).get("state") == "error" for r in plans.values()
+    ):
+        return "error"
+    if statuses & {
+        "blocked",
+        "needs_review",
+        "stopped",
+        "disabled",
+        "missing_native_decision",
+        "missed_preopen",
+    }:
+        return "attention"
+    return "ok"
+
+
+def run_due(project, *, now=None, recovery_signal=None, account_ids=None):
     project = Path(project).resolve()
     realtime = now is None
     now = now or datetime.now(JST)
@@ -230,10 +253,13 @@ def run_due(project, *, now=None, recovery_signal=None):
         with single_writer(root):
             plans = catalog(project)
             report = {"status": "ok", "checked_at": now.isoformat(), "plans": {}}
-            retire_fixed_comparisons(root, plans, current_time())
-            retire_for_v21(project, root, plans, current_time())
+            if account_ids is None:
+                retire_fixed_comparisons(root, plans, current_time())
+                retire_for_v21(project, root, plans, current_time())
             for plan in plans:
-                if plan["stage"] != "active":
+                if plan["stage"] != "active" or (
+                    account_ids is not None and plan["id"] not in account_ids
+                ):
                     continue
                 key = plan["id"]
                 spec = account_spec(plan)
@@ -301,25 +327,23 @@ def run_due(project, *, now=None, recovery_signal=None):
                         else type(exc).__name__
                     )
                     row = {"name": plan["name"], **spec, "status": "error", "issue": reason}
-                if (
-                    row["status"] == "error"
-                    or row.get("morning_recovery", {}).get("state") == "error"
-                ):
-                    report["status"] = "error"
-                elif (
-                    row["status"]
-                    in (
-                        "blocked",
-                        "needs_review",
-                        "stopped",
-                        "disabled",
-                        "missing_native_decision",
-                        "missed_preopen",
-                    )
-                    and report["status"] == "ok"
-                ):
-                    report["status"] = "attention"
                 report["plans"][key] = row
+            report["status"] = summary_status(report["plans"])
+            if account_ids is not None:
+                path = root / "summary.json"
+                if path.is_file():
+                    # Keep the time of the last full check. Date only the refreshed rows.
+                    combined = read(path)
+                    combined["plans"].update(
+                        {
+                            k: dict(v, checked_at=current_time().isoformat())
+                            for k, v in report["plans"].items()
+                        }
+                    )
+                    combined["status"] = summary_status(combined["plans"])
+                    save(path, combined)
+                    publish_page(root, combined)
+                return report
             save(root / "daily" / (now.date().isoformat() + ".json"), report)
             save(root / "summary.json", report)
             publish_page(root, report)

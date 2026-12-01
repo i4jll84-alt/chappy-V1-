@@ -10,20 +10,29 @@ from contextlib import closing
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from .v21_stops import stop_levels
+
 JST = ZoneInfo("Asia/Tokyo")
 ACCOUNT_ID = "C500M"
 MODEL = "mufg_esmart_board_v1"
 MAX_AGE = timedelta(seconds=60)
 
 
-def enabled(project):
+def board_accounts(project):
     registry = project / "config/forward-plans.json"
     if not registry.is_file():
-        return False
-    return any(
-        p["id"] == ACCOUNT_ID and p.get("adapter") == "plan_c500" and p["stage"] == "active"
+        return [ACCOUNT_ID]
+    return [
+        p["id"]
         for p in json.loads(registry.read_bytes())["plans"]
-    )
+        if p.get("adapter") == "plan_c500"
+        and p["stage"] == "active"
+        and p.get("execution_model", MODEL if p["id"] == ACCOUNT_ID else "daily_bar_v1") == MODEL
+    ]
+
+
+def enabled(project):
+    return (project / "config/forward-plans.json").is_file() and bool(board_accounts(project))
 
 
 def start_receipt(project, moment):
@@ -47,16 +56,26 @@ def watch_codes(decision):
 
 
 def capture_list(project, day, base):
-    path = project / "data/plan-forward/accounts" / ACCOUNT_ID / "sessions" / day / "decision.json"
-    if not path.is_file():
-        return base, [], False
-    decision = json.loads(path.read_bytes())
-    if decision["target"] != day or decision["strategy"] != "c500-topix25-sector3-v1":
-        raise ValueError("c500_capture_decision_mismatch")
-    wanted = watch_codes(decision)
+    accounts = board_accounts(project)
+    wanted = []
+    frozen = 0
+    for key in accounts:
+        path = project / "data/plan-forward/accounts" / key / "sessions" / day / "decision.json"
+        if not path.is_file():
+            continue
+        decision = json.loads(path.read_bytes())
+        if decision["target"] != day or decision["strategy"] != "c500-topix25-sector3-v1":
+            raise ValueError("c500_capture_decision_mismatch")
+        frozen += 1
+        wanted.extend(watch_codes(decision))
+    wanted = list(dict.fromkeys(wanted))
     # Keep all existing research instruments. Explicitly record any capacity shortfall.
     allowed = list(dict.fromkeys([*base, *wanted]))[:50]
-    return allowed, [s for s in wanted if s not in allowed], True
+    return (
+        allowed,
+        [s for s in wanted if s not in allowed],
+        bool(accounts) and frozen == len(accounts),
+    )
 
 
 def timestamp(value):
@@ -159,7 +178,7 @@ def coverage(project, decision):
     return result
 
 
-def order(project, day, row, daily, atr, multiple):
+def order(project, day, row, daily, atr, multiple, *, hard_stop_loss_pct=None):
     """Use the first observed book at the open/stop event. A missing usable book is a review."""
     code, label, qty = row["コード5桁"], row["区分"], int(row["株数"])
     buy = label.startswith("買い#")
@@ -216,7 +235,7 @@ def order(project, day, row, daily, atr, multiple):
             filled.append((action, paid, shares, at.strftime("%H:%M:%S.%f"), row["注文ID"]))
             notes.append(dict(**proof, outcome="buy", shares=shares))
             qty, bought_at = shares, at
-            threshold = round(paid - multiple * atr, 1)
+            threshold = stop_levels(paid, paid - multiple * atr, hard_stop_loss_pct)["stop_price"]
         else:
             if bid[1] < qty:
                 raise ValueError(f"c500_mufg_exit_depth_insufficient:{code}")

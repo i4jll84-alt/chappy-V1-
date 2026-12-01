@@ -13,13 +13,16 @@ from types import ModuleType
 
 import pandas as pd
 
+from . import forward_jsf, v21_jsf
 from .daytrade_universe import calendar_days, dated_inputs
 from .swing_forward import signature
 
 VERSION = "v21-opening-limit-atr-v1"
+JSF_BINDING = b"from trading_system.research.v21_jsf import morning_credit\n"
+LEGACY_JSF = "9f0979200ccbdcd2c4148d5530b17999b5609fa6135da923a695773b7f765f5e"
 HASHES = {
     "plan_a_account": "c6a8d63585c91e7bfe7c3064b2ff53653fcc1b3bb823c88a27ef07fa86fa0395",
-    "plan_a_jsf": "9f0979200ccbdcd2c4148d5530b17999b5609fa6135da923a695773b7f765f5e",
+    "plan_a_jsf": hashlib.sha256(JSF_BINDING).hexdigest(),
     "daily_runner": "31fbe4828e078dd90b3c28d3a0f59f4ee9fb7421950af5ad961213cc41e73115",
 }
 SEED_SHA = "9d1809c2153f02199456b39f186174ee4af334c411468d86e6570272553df77b"
@@ -47,6 +50,7 @@ def verified(path, digest):
 
 @lru_cache(maxsize=2)
 def engine(project):
+    upgrade_jsf_binding(project)
     root = engine_root(project)
     namespace = "_v1_plan_b_" + hashlib.sha256(str(root).encode()).hexdigest()[:16]
     pkg = ModuleType(namespace)
@@ -109,7 +113,9 @@ def market_inputs(project, window, now):
     history = pd.concat([base, extra], ignore_index=True) if not extra.empty else base.copy()
     counts = history.loc[history.close > 0].groupby("date").code5.nunique()
     expected = [d for d in window[:-1] if d >= "2026-10-27"]
-    if len(expected) < 20 or any(counts.get(d, 0) < 500 for d in expected):
+    # The two JSF dates have their own finite-close join gate. A sparse prior
+    # session must still reach the native exit engine when the receipt window closes.
+    if len(expected) < 20 or any(counts.get(d, 0) < 500 for d in expected if d != window[-2]):
         raise ValueError("v21_incomplete_price_window")
 
     class SavedMarket:
@@ -124,22 +130,6 @@ def market_inputs(project, window, now):
             return pd.DataFrame(master.values()).assign(code5=lambda f: f.Code.astype(str))
 
     return history, SavedMarket(), refs
-
-
-def credit_receipts(project, dates, asof):
-    root = project / "data/swing-forward/credit"
-    refs = []
-    for day in dates:
-        body = (root / day / "manifest.json").read_bytes()
-        meta = json.loads(body)
-        if meta["date"] != day or datetime.fromisoformat(meta["available_at"]) > asof:
-            raise ValueError("v21_credit_after_cutoff")
-        refs.append(
-            dict(
-                date=day, available_at=meta["available_at"], sha256=hashlib.sha256(body).hexdigest()
-            )
-        )
-    return refs
 
 
 def native_runner(project, scratch, capital, state, client=None, *, runner_type=None, **options):
@@ -169,14 +159,15 @@ def initial_native(project, scratch, capital):
 
 def morning(project, scratch, previous, capital, window, target, now, cutoff, *, entries=None):
     history, client, refs = market_inputs(project, window, now)
-    archive = project / "data/swing-forward/credit"
-    try:
-        jsf = credit_receipts(project, window[-2:], min(now, cutoff))
-    except (FileNotFoundError, ValueError):
-        if now < cutoff:
-            raise
-        archive = scratch / "unavailable_credit"
-        jsf = []
+    asof = min(now, cutoff)
+    selected = {}
+    issues = {}
+    for day in window[-2:]:
+        try:
+            ref = forward_jsf.latest_source(project, target, day, asof)
+            selected[day] = (ref, project / ref["manifest"])
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            issues[day] = str(exc)
     runner = native_runner(
         project,
         scratch,
@@ -184,18 +175,42 @@ def morning(project, scratch, previous, capital, window, target, now, cutoff, *,
         previous,
         client,
         previous_credit_day=window[-2],
-        jsf_archive_dir=archive,
+        jsf_archive_dir=project / "data/swing-forward/credit",
         **({"runner_type": entries.runner_type, "top_n_candidates": 0} if entries else {}),
+    )
+    runner.jsf_inputs = selected
+    runner.jsf_days = list(window[-2:])
+    runner.jsf_asof = asof
+    runner.late_close_days = {
+        r["date"]
+        for r in refs
+        if r.get("completed_at") and datetime.fromisoformat(r["completed_at"]) > asof
+    }
+    evidence = runner.jsf_evidence = dict(
+        verified=False,
+        joined_counts={},
+        receipt_issues=issues,
+        receipt_cutoff=cutoff.isoformat(),
+        attempts=forward_jsf.attempts(project, target, now),
     )
     history.to_parquet(runner.cfg.data_dir / "recent_daily_history.parquet", index=False)
     # V21 can emit exit instructions even when JSF fails. Keep this status for recovery.
-    with redirect_stdout(StringIO()) as messages:
+    with redirect_stdout(StringIO()):
         runner.run_morning_batch(window[-1], target)
-    credit_ok = bool(jsf) and "日証金確認待ち" not in messages.getvalue()
-    if (not credit_ok and now < cutoff) or (
-        jsf and credit_receipts(project, window[-2:], min(now, cutoff)) != jsf
-    ):
-        raise ValueError("v21_credit_not_verified")
+    credit_ok = evidence["verified"]
+    jsf = [ref for ref, _ in selected.values()]
+    if not credit_ok and now < cutoff:
+        raise ValueError(evidence.get("reason", "v21_credit_not_verified"))
+    evidence["received_at"] = (
+        max((datetime.fromisoformat(ref["observed_at"]) for ref in jsf))
+        .astimezone(forward_jsf.JST)
+        .isoformat()
+        if credit_ok
+        else None
+    )
+    evidence["retry_count"] = sum(
+        a["slot"] != forward_jsf.settings(project)["fetch_times"][0] for a in evidence["attempts"]
+    )
     factors, blocked, errors = runner._load_corporate_actions_for_date(target)
     if errors:
         raise ValueError("v21_invalid_corporate_actions")
@@ -222,10 +237,21 @@ def morning(project, scratch, previous, capital, window, target, now, cutoff, *,
         orders=rows,
         native=state,
         price_and_master_sources=refs,
-        jsf_sources=jsf,
+        jsf_sources=jsf if credit_ok else [],
+        jsf_evidence=evidence,
+        jsf_validator_sha256=hashlib.sha256(Path(v21_jsf.__file__).read_bytes()).hexdigest(),
         seed_sha256=SEED_SHA,
         source_sha256=signature(HASHES),
     )
+
+
+def upgrade_jsf_binding(project):
+    from trading_system.storage.store import atomic_write
+
+    path = engine_root(project) / "plan_a_jsf.py"
+    if path.exists() and path.read_bytes() != JSF_BINDING:
+        verified(path, LEGACY_JSF)
+        atomic_write(path, JSF_BINDING)
 
 
 def install(project, release):
@@ -233,8 +259,13 @@ def install(project, release):
 
     files = {name + ".py": (release / (name + ".py"), digest) for name, digest in HASHES.items()}
     files["seed.parquet"] = (release / "data/recent_daily_history.parquet", SEED_SHA)
-    content = {name: verified(src, digest) for name, (src, digest) in files.items()}
+    verified(release / "plan_a_jsf.py", LEGACY_JSF)
+    content = {
+        name: JSF_BINDING if name == "plan_a_jsf.py" else verified(src, digest)
+        for name, (src, digest) in files.items()
+    }
     dest = engine_root(project)
+    upgrade_jsf_binding(project)
     for name, (_, digest) in files.items():
         if (dest / name).exists():
             verified(dest / name, digest)

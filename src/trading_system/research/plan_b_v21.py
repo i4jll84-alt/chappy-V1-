@@ -11,8 +11,10 @@ from time import monotonic
 
 import pandas as pd
 
+from . import forward_jsf, v21_stops
 from . import v21_runtime as runtime
 from .daytrade_universe import dated_inputs
+from .forward_jsf import cutoff_at
 from .plan_a_forward import preopen_stop
 from .swing_forward import read, signature, write
 
@@ -50,7 +52,23 @@ def snapshot(native, capital, marks, realized, day):
     )
 
 
-def prepare(project, scratch, prev, capital, window, target, now, stamp, *, entry_profile=None):
+def account_options(plan):
+    return {"hard_stop_loss_pct": v21_stops.policy(plan.get("hard_stop_loss_pct"))}
+
+
+def prepare(
+    project,
+    scratch,
+    prev,
+    capital,
+    window,
+    target,
+    now,
+    stamp,
+    *,
+    entry_profile=None,
+    hard_stop_loss_pct=None,
+):
     signal = window[-1]
     deadline = at(target, "09:00")
     missed = dict(
@@ -65,19 +83,47 @@ def prepare(project, scratch, prev, capital, window, target, now, stamp, *, entr
         entries = (
             entry_profile(project, prev["account"], window, target, now) if entry_profile else None
         )
+        previous = prev["native"]
+        if hard_stop_loss_pct is not None:
+            previous = {
+                **previous,
+                "positions": [
+                    dict(p, stop_price=p["atr_stop_price"]) for p in previous["positions"]
+                ],
+            }
         payload = runtime.morning(
             project,
             scratch,
-            prev["native"],
+            previous,
             capital,
             window,
             target,
             now,
-            at(target, "07:45"),
+            cutoff_at(project, target),
             **({"entries": entries} if entries else {}),
         )
     recorded = stamp()
+    timing = dict(
+        elapsed_seconds=(recorded - now).total_seconds(),
+        seconds_to_open=(deadline - recorded).total_seconds(),
+    )
+    if recorded >= deadline and "jsf_evidence" in payload:
+        missed["jsf_evidence"] = dict(
+            payload["jsf_evidence"], received_at=None, decision_discarded=True
+        )
     if recorded >= deadline:
+        if "jsf_evidence" not in missed:
+            log = forward_jsf.attempts(project, target, now)
+            first = forward_jsf.settings(project)["fetch_times"][0]
+            missed["jsf_evidence"] = dict(
+                verified=False,
+                joined_counts={},
+                received_at=None,
+                reason="missed_preopen",
+                attempts=log,
+                retry_count=sum(a["slot"] != first for a in log),
+                receipt_cutoff=cutoff_at(project, target).isoformat(),
+            )
         payload = missed
         status = "missed_preopen"
     else:
@@ -86,6 +132,10 @@ def prepare(project, scratch, prev, capital, window, target, now, stamp, *, entr
             if payload["credit_ready"] and not payload.get("no_buy_reason")
             else "exits_only"
         )
+    if hard_stop_loss_pct is not None:
+        payload["hard_stop_loss_pct"] = hard_stop_loss_pct
+        if payload is not missed:
+            v21_stops.apply_positions(payload["native"], payload["orders"], hard_stop_loss_pct)
     picks = []
     for row in payload["orders"]:
         if row["区分"].startswith("買い#"):
@@ -109,6 +159,7 @@ def prepare(project, scratch, prev, capital, window, target, now, stamp, *, entr
         cutoff=now.isoformat(),
         recorded_at=recorded.isoformat(),
         previous_sha256=signature(prev),
+        preparation=timing,
         picks=picks,
         status=status,
         **payload,
@@ -122,6 +173,8 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
     pending = {
         o["code5"]: o for o in decision["native"]["pending_orders"] if o["target_trade_date"] == day
     }
+    rate = decision.get("hard_stop_loss_pct")
+    reasons = {}
     rows = []
     evidence = {}
     entries = {c: (p["entry_date"], p["entry_price"]) for c, p in positions.items()}
@@ -169,15 +222,28 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
         if not (label.startswith("買い#") or label in ("売り(成行・寄付)", "保有継続(逆指値設定)")):
             continue
         b = bar_for(code)
+        if label == "売り(成行・寄付)":
+            reasons[code] = row.get("理由") or "scheduled_open_exit"
+        elif label == "保有継続(逆指値設定)":
+            reasons[code] = row.get("stop_reason", "stop_loss_atr")
         if broker is not None:
             atr = pending[code]["selection_atr14"] if label.startswith("買い#") else None
             executions, evidence[code] = broker.order(
-                project, day, row, b, atr, runner.cfg.atr_mult
+                project,
+                day,
+                row,
+                b,
+                atr,
+                runner.cfg.atr_mult,
+                **({"hard_stop_loss_pct": rate} if rate is not None else {}),
             )
             for side, px, qty, clock, oid in executions:
                 fill(code, side, px, qty, clock, oid)
                 if side == "BUY":
                     entries[code] = (day, px)
+                    reasons[code] = v21_stops.stop_levels(px, px - runner.cfg.atr_mult * atr, rate)[
+                        "stop_reason"
+                    ]
             continue
         if all(b.get(k) is None for k in ("O", "H", "L", "C")) and code not in positions:
             continue
@@ -190,7 +256,10 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
             paid = min(limit, round(opening * 1.001, 4))
             fill(code, "BUY", paid, qty, "09:00:00", row["注文ID"])
             entries[code] = (day, paid)
-            stop = round(paid - runner.cfg.atr_mult * pending[code]["selection_atr14"], 1)
+            levels = v21_stops.stop_levels(
+                paid, paid - runner.cfg.atr_mult * pending[code]["selection_atr14"], rate
+            )
+            stop, reasons[code] = levels["stop_price"], levels["stop_reason"]
             if price(b, "L") <= stop and stop > 0:
                 fill(code, "SELL", round(stop * 0.999, 4), qty, "15:29:59")
         elif label == "売り(成行・寄付)":
@@ -221,6 +290,10 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
         raise ValueError("v21_modeled_execution_held")
     for pos in native["positions"]:
         code = pos["code5"]
+        if rate is not None:
+            prior = positions.get(code)
+            atr_stop = prior["atr_stop_price"] if prior else pos["stop_price"]
+            pos.update(v21_stops.stop_levels(v21_stops.entry_basis(pos), atr_stop, rate))
         marks[code] = price(bar_for(code), "C")
     trades, fees = [], []
     for item in ledger:
@@ -240,6 +313,7 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
                     entry_price=entry_px,
                     exit_price=px,
                     net=item["realized_pnl"],
+                    exit_reason=reasons[c],
                     fees=round(fee + item["allocated_cost"] - qty * entry_px, 4),
                 )
             )
@@ -267,7 +341,9 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
     return result
 
 
-def advance(project, book, *, start, capital, now, entry_profile=None, broker=None):
+def advance(
+    project, book, *, start, capital, now, entry_profile=None, broker=None, hard_stop_loss_pct=None
+):
     version = entry_profile.version if entry_profile else runtime.VERSION
     execution_model = broker.MODEL if broker is not None else "daily_bar_v1"
     elapsed = monotonic()
@@ -286,9 +362,16 @@ def advance(project, book, *, start, capital, now, entry_profile=None, broker=No
                     native=native,
                     account=snapshot(native, capital, {}, 0, start),
                     strategy=version,
+                    **(
+                        {"hard_stop_loss_pct": hard_stop_loss_pct}
+                        if hard_stop_loss_pct is not None
+                        else {}
+                    ),
                 ),
             )
         prev = read(path)
+        if prev.get("hard_stop_loss_pct") != hard_stop_loss_pct:
+            raise ValueError("v21_hard_stop_terms_changed")
         if prev["strategy"] != version or prev["account"]["initial_capital"] != capital:
             raise ValueError("v21_account_changed")
         marks = sorted((book / "sessions").glob("*/close.json"))
@@ -339,13 +422,15 @@ def advance(project, book, *, start, capital, now, entry_profile=None, broker=No
                         stamp(),
                         stamp,
                         entry_profile=entry_profile,
+                        hard_stop_loss_pct=hard_stop_loss_pct,
                     )
                 except (FileNotFoundError, ValueError) as exc:
                     return dict(**summary, status="waiting_inputs", issue=str(exc)[:150])
                 write(decision_path, decision)
             decision = read(decision_path)
             if (
-                decision["target"] != target
+                decision.get("hard_stop_loss_pct") != hard_stop_loss_pct
+                or decision["target"] != target
                 or decision.get("strategy") != version
                 or decision["previous_sha256"] != signature(prev)
             ):

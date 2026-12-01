@@ -272,3 +272,149 @@ def test_collector_requests_c500_alongside_shared_panel_with_a_single_token(tmp_
     status = read(tmp_path / "data/mufg-panel/status.json")
     assert status["target_symbols"] == status["board_reads"] == 32
     assert not status["c500_capacity_omissions"]
+
+
+@pytest.mark.parametrize(("rate", "expected_stop"), [(0.20, 800.8), (0.10, 900.9)])
+def test_hard_floor_daily_cash_and_following_gap(tmp_path, rate, expected_stop):
+    project = Path(__file__).resolve().parents[1]
+    if not (v21_runtime.engine_root(project) / "daily_runner.py").is_file():
+        pytest.skip("verified local reference engine unavailable")
+    cap = 3_000_000
+    native = v21_runtime.initial_native(project, tmp_path, cap)
+    previous = dict(account=v21.snapshot(native, cap, {}, 0, "2026-11-27"))
+    native["pending_orders"].append(
+        dict(
+            order_id="paper1",
+            code5=CODE,
+            disp_code=CODE[:4],
+            name="test",
+            selection_date="2026-11-27",
+            target_trade_date=DAY,
+            selection_close=1000,
+            selection_atr14=180,
+            limit_price=1010,
+            ordered_shares=200,
+            remaining_shares=200,
+            filled_shares=0,
+            status="OPEN",
+        )
+    )
+    d = dict(target=DAY, native=native, orders=[instruction()], hard_stop_loss_pct=rate)
+    bar = dict(AdjFactor=1, O=1000, H=1010, L=expected_stop, C=1003)
+    result = v21.simulate(project, tmp_path, d, cap, {CODE: bar}, previous, False)
+    sold = round(expected_stop * 0.999, 4)
+    assert [x["price"] for x in result["modeled_executions"]] == [1001, sold]
+    assert result["trades"][0]["exit_reason"] == f"stop_loss_hard_{rate * 100:g}pct"
+    fees = sum(round(10 + px * 200 * 0.0005, 4) for px in (1001, sold))
+    assert sum(f["fee"] for f in result["fees"]) == pytest.approx(fees, abs=0.0001)
+    assert result["account"]["cash"] == pytest.approx(cap + 200 * (sold - 1001) - fees, abs=0.0002)
+    carry = v21.simulate(
+        project, tmp_path, d, cap, {CODE: dict(bar, L=expected_stop + 1)}, previous, False
+    )
+    pos = carry["native"]["positions"][0]
+    assert pos["stop_price"] == pos["hard_stop"] == expected_stop and pos["atr_stop_price"] == 641
+    assert (
+        plan_c500.capital_allocation(carry["account"]["nav"], carry["account"]["cash"])[
+            "available_for_buys"
+        ]
+        == carry["account"]["cash"]
+    )
+    from trading_system.research import v21_stops
+
+    row = instruction("保有継続(逆指値設定)", 641)
+    pos["stop_price"] = pos["atr_stop_price"]
+    v21_stops.apply_positions(carry["native"], [row], rate)
+    assert row["指値または逆指値"] == expected_stop
+    next_day = dict(
+        target="2026-12-01", native=carry["native"], orders=[row], hard_stop_loss_pct=rate
+    )
+    close = v21.simulate(
+        project, tmp_path, next_day, cap, {CODE: dict(bar, O=760, L=750, C=770)}, carry, False
+    )
+    assert close["trades"][0]["exit_price"] == 759.24
+    assert close["trades"][0]["exit_reason"] == result["trades"][0]["exit_reason"]
+    pos["stop_price"] = 1011
+    v21_stops.apply_positions(carry["native"], [row], rate)
+    assert row["指値または逆指値"] == 1011 and row["stop_reason"] == "stop_loss_atr"
+
+
+def test_board_hard_floor_uses_actual_partial_fill_and_subsequent_trade(tmp_path):
+    sample(tmp_path, "09:00:05", low=890)
+    sample(tmp_path, "09:00:10", low=910, LowPrice=890, LowPriceTime=at("09:00:01"))
+    sample(tmp_path, "09:00:30", bid=898, ask=901, low=900)
+    fills, proof = board.order(
+        tmp_path, DAY, instruction(), dict(O=1000, L=890), 180, 2, hard_stop_loss_pct=0.10
+    )
+    assert [(f[0], f[1], f[2]) for f in fills] == [("BUY", 1002, 100), ("SELL", 898, 100)]
+    assert [p["sample_id"] for p in proof] == [1, 3]
+    fills, _ = board.order(tmp_path, DAY, instruction(), dict(O=1000, L=890), 180, 2)
+    assert [f[0] for f in fills] == ["BUY"]
+
+
+def test_capped_board_account_books_partial_fill_fees_and_exit_reason(tmp_path, monkeypatch):
+    engine = v21_runtime.engine_root(Path(__file__).resolve().parents[1])
+    if not (engine / "daily_runner.py").is_file():
+        pytest.skip("verified local reference engine unavailable")
+    monkeypatch.setattr(v21_runtime, "engine_root", lambda _: engine)
+    cap = 5_000_000
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    native = v21_runtime.initial_native(tmp_path, scratch, cap)
+    prev = dict(account=v21.snapshot(native, cap, {}, 0, "2026-11-27"))
+    native["pending_orders"].append(
+        dict(
+            order_id="paper1",
+            code5=CODE,
+            disp_code=CODE[:4],
+            name="test",
+            selection_date="2026-11-27",
+            target_trade_date=DAY,
+            selection_close=1000,
+            selection_atr14=180,
+            limit_price=1010,
+            ordered_shares=200,
+            remaining_shares=200,
+            filled_shares=0,
+            status="OPEN",
+        )
+    )
+    decision = dict(target=DAY, native=native, orders=[instruction()], hard_stop_loss_pct=0.10)
+    daily = dict(AdjFactor=1, O=1000, H=1020, L=900, C=950)
+    sample(tmp_path, "09:00:02", ask=1002, qty=100)
+    sample(tmp_path, "10:00:00", bid=898, ask=901, low=900)
+    closed = v21.simulate(
+        tmp_path, scratch, decision, cap, {CODE: daily}, prev, False, broker=board
+    )
+    assert closed["trades"][0]["exit_reason"] == "stop_loss_hard_10pct"
+    assert [(r["price"], r["shares"]) for r in closed["modeled_executions"]] == [
+        (1002, 100),
+        (898, 100),
+    ]
+    assert sum(f["fee"] for f in closed["fees"]) == pytest.approx(115)
+    assert closed["account"]["cash"] == pytest.approx(cap - 10400 - 115)
+    assert closed["account"]["positions"] == {}
+
+
+def test_board_collector_unions_both_accounts_and_waits_for_second_decision(tmp_path):
+    keys = ["C500M", "C500M_SL10"]
+    cfg = {
+        "plans": [
+            dict(id=k, adapter="plan_c500", execution_model=board.MODEL, stage="active")
+            for k in keys
+        ]
+    }
+    write(tmp_path / "config/forward-plans.json", cfg)
+    books = tmp_path / "data/plan-forward/accounts"
+    for key, code in zip(keys, ["12340", "56780"], strict=True):
+        write(
+            books / key / "sessions" / DAY / "decision.json",
+            dict(
+                target=DAY,
+                strategy=plan_c500.VERSION,
+                native=dict(positions=[dict(code5=code)]),
+                picks=[dict(code="72030")],
+            ),
+        )
+        allowed, omitted, frozen = board.capture_list(tmp_path, DAY, ["7203"])
+        assert not omitted and frozen == (key == keys[-1])
+    assert allowed == ["7203", "1234", "5678"]

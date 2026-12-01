@@ -205,7 +205,7 @@ def assess_plan(project, key, spec, signal, target, start, deadline, checked):
         picks = doc["picks" if pead else {"A": "picks", "B": "candidates", "C": "ranked"}[family]]
         c500 = spec.get("adapter") == "plan_c500"
         item["candidate_count"] = len(doc.get("ranked", picks) if pead or c500 else picks)
-        if key == "B" or c500:
+        if key == "B" or c500 or spec.get("adapter") == "plan_b_v21":
             item["order_count"] = len(picks) if family == "A" else len(doc["orders"])
         elif key == "C":
             item["order_count"] = len(doc["plan"]["buys"])
@@ -305,7 +305,7 @@ def record_startup(project, report, *, now=None):
         k: assess_plan(project, k, specs.get(k), signal, target, start, deadline, checked)
         for k in ("A", "B")
     }
-    for key in ("C", "C500", "C500M", "A9", "A10"):
+    for key in (k for k in specs if k not in ("A", "B")):
         spec = specs.get(key)
         if spec and spec["stage"] == "active" and signal >= spec["start"]:
             rows[key] = assess_plan(project, key, spec, signal, target, start, deadline, checked)
@@ -323,7 +323,16 @@ def record_startup(project, report, *, now=None):
             or not (project / "data/a0-5-paper/enabled").is_file()
         ),
     }
-    tracked = ["A", "A9", "A10", "C500", "C500M"]
+    tracked = [
+        "A",
+        "A9",
+        "A10",
+        *(
+            key
+            for key, spec in specs.items()
+            if key != "B" and spec.get("adapter") in ("plan_b_v21", "plan_c500")
+        ),
+    ]
     if specs.get("B", {}).get("adapter") == "plan_b_v21":
         tracked.append("B")
     for key in tracked:

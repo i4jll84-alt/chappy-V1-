@@ -306,6 +306,7 @@ def _v21_account(reader, plan, asof, required):
     current = reader.read(book / "initial.json")
     if (
         current["strategy"] != plan["version"]
+        or current.get("hard_stop_loss_pct") != plan.get("hard_stop_loss_pct")
         or current["account"]["initial_capital"] != plan["capital"]
         or current["account"]["last_mark"] != plan["start"]
     ):
@@ -321,6 +322,7 @@ def _v21_account(reader, plan, asof, required):
         if (
             decision["target"] != day
             or close["target"] != day
+            or decision.get("hard_stop_loss_pct") != plan.get("hard_stop_loss_pct")
             or decision["strategy"] != plan["version"]
             or close["decision_sha256"] != logical_hash(decision)
             or close["previous_sha256"] != prev_hash
@@ -781,8 +783,8 @@ def build_report_packet(project, asof, *, now=None):
     retired = {p["id"] for p in registry if p["stage"] == "retired"}
     if v21 and {"A9", "A10"} <= retired:
         ids = ("A", "B")
-    for key in ("C500", "C500M"):
-        if active.get(key, {}).get("adapter") == "plan_c500":
+    for key, spec in active.items():
+        if key not in ids and spec.get("adapter") in ("plan_b_v21", "plan_c500"):
             ids = (*ids, key)
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
@@ -826,7 +828,7 @@ def build_report_packet(project, asof, *, now=None):
                 raise ReportInputError("account baseline close missing")
             required = [d for d in days if d > plan["start"]]
             loader = _b_account if key == "B" else _c_account if key == "C" else _a_account
-            if (key == "B" and v21) or plan.get("adapter") == "plan_c500":
+            if plan.get("adapter") in ("plan_b_v21", "plan_c500"):
                 loader = _v21_account
             state, closed, fees, _ = loader(reader, plan, asof, required)
             if key == "C":
