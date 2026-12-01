@@ -15,13 +15,16 @@ from tkinter import ttk
 from trading_system.paper_market import (
     CODE,
     JST,
+    PERIOD_MINUTES,
     Books,
     account_totals,
     board_quotes,
     candles,
+    entry_status,
     latest_quote,
     price_status,
     rss_quotes,
+    session_fills,
     valuation,
 )
 from trading_system.plan_dashboard import share_price
@@ -116,7 +119,7 @@ class MonitorWorker(threading.Thread):
         self.books = Books(project)
         self.feed = ExcelFeed(project)
         self.output = queue.Queue()
-        self.selection = ("", "1M")
+        self.selection = ("", "5M")
         self.wake = threading.Event()
         self.done = threading.Event()
 
@@ -145,6 +148,10 @@ class MonitorWorker(threading.Thread):
                         dict(
                             rows=rows,
                             states=states,
+                            fills={
+                                k: session_fills(self.project, k, day, now)
+                                for k, (_, day) in states.items()
+                            },
                             issue=issue,
                             prices=prices,
                             selected=selected,
@@ -182,24 +189,20 @@ def chart(canvas, bars, period, entry):
     def y(v):
         return top + (high - float(v)) / (high - low) * (bottom - top)
 
-    minute = period == "1M"
-    spacing = (right - left) / (392 if minute else len(bars))
+    interval = PERIOD_MINUTES[period]
+    spacing = (right - left) / (390 // interval + 1)
 
-    def x(index, stamp):
-        offset = stamp.hour * 60 + stamp.minute - 540 if minute else index
+    def x(stamp):
+        offset = (stamp.hour * 60 + stamp.minute - 540) / interval
         return left + (offset + 0.5) * spacing
 
-    if minute:
-        day = bars[0][0]
-        a, b = x(0, day.replace(hour=11, minute=30)), x(0, day.replace(hour=12, minute=30))
-        canvas.create_rectangle(a, top, b, bottom, width=0, fill="#f0f3f5")
-        ticks = [
-            (x(0, day.replace(hour=h, minute=m)), f"{h:02}:{m:02}")
-            for h, m in ((9, 0), (10, 0), (11, 30), (12, 30), (14, 0), (15, 30))
-        ]
-    else:
-        indexes = sorted({round((len(bars) - 1) * i / 4) for i in range(5)})
-        ticks = [(x(i, bars[i][0]), bars[i][0].strftime("%m/%d")) for i in indexes]
+    day = bars[0][0]
+    a, b = x(day.replace(hour=11, minute=30)), x(day.replace(hour=12, minute=30))
+    canvas.create_rectangle(a, top, b, bottom, width=0, fill="#f0f3f5")
+    ticks = [
+        (x(day.replace(hour=h, minute=m)), f"{h:02}:{m:02}")
+        for h, m in ((9, 0), (10, 0), (11, 30), (12, 30), (14, 0), (15, 30))
+    ]
     for point, label in ticks:
         canvas.create_text(point, bottom + 13, text=label, fill="#526578")
     for i in range(5):
@@ -211,9 +214,9 @@ def chart(canvas, bars, period, entry):
         )
     points = []
     half = min(8, max(0.45, spacing * 0.32))
-    for i, bar in enumerate(bars):
+    for bar in bars:
         at, o, h, lo, c = bar
-        pos = x(i, at)
+        pos = x(at)
         colour = "#ba3435" if c > o else "#245b91" if c < o else "#536373"
         canvas.create_line(pos, y(h), pos, y(lo), fill=colour)
         body_top, body_bottom = sorted((y(o), y(c)))
@@ -245,9 +248,11 @@ class Monitor:
         self.data = {}
         self.rows = {}
         self.points = []
+        self.source_descending = None
+        self.fill_values = None
         self.worker = MonitorWorker(project)
         self.account = tk.StringVar(value="全口座")
-        self.period = tk.StringVar(value="1M")
+        self.period = tk.StringVar(value="5M")
         self.status = tk.StringVar(value="保有台帳を読み込み中…")
         self.counts = tk.StringVar()
         self.balance = tk.StringVar()
@@ -265,6 +270,12 @@ class Monitor:
         self.filter = ttk.Combobox(controls, width=9, state="readonly", textvariable=self.account)
         self.filter.pack(side="left", padx=6)
         self.filter.bind("<<ComboboxSelected>>", lambda _: self.render())
+        self.sort_button = ttk.Button(
+            controls, text="価格の種類・状態 ↕", takefocus=True, command=self.sort_source
+        )
+        self.sort_button.pack(side="right")
+        self.sort_button.bind("<Up>", lambda _: self.sort_source(False))
+        self.sort_button.bind("<Down>", lambda _: self.sort_source(True))
         ttk.Label(controls, textvariable=self.counts).pack(side="left", padx=4)
         ttk.Label(page, textvariable=self.balance, wraplength=1040).pack(anchor="w")
         ttk.Label(
@@ -274,12 +285,38 @@ class Monitor:
         ).pack(anchor="w", pady=(0, 4))
         panes = ttk.Panedwindow(page, orient="vertical")
         panes.pack(fill="both", expand=True)
-        grid = ttk.Frame(panes)
-        panes.add(grid, weight=1)
+        tabs = ttk.Notebook(panes)
+        panes.add(tabs, weight=1)
+        grid = ttk.Frame(tabs)
+        tabs.add(grid, text="保有一覧")
+        fills_tab = ttk.Frame(tabs)
+        tabs.add(fills_tab, text="直近の約定明細")
+        self.fill_note = tk.StringVar(master=window)
+        ttk.Label(fills_tab, textvariable=self.fill_note, wraplength=1050).pack(anchor="w")
+        self.fills = ttk.Treeview(
+            fills_tab,
+            columns=("plan", "day", "code", "side", "qty", "price"),
+            show="headings",
+            height=6,
+        )
+        for col, label in zip(
+            self.fills["columns"],
+            ("口座", "台帳の約定日", "コード", "ペーパー約定", "約定株数", "約定単価（円）"),
+            strict=True,
+        ):
+            self.fills.heading(col, text=label)
+            self.fills.column(
+                col, width=100, minwidth=55, anchor="e" if col in {"qty", "price"} else "w"
+            )
+        fill_scroll = ttk.Scrollbar(fills_tab, orient="vertical", command=self.fills.yview)
+        self.fills.configure(yscrollcommand=fill_scroll.set)
+        fill_scroll.pack(side="right", fill="y")
+        self.fills.pack(side="left", fill="both", expand=True)
         cols = (
             ("plan", "口座", 63),
             ("code", "コード", 58),
-            ("name", "銘柄名", 140),
+            ("name", "銘柄名", 126),
+            ("fill", "ペーパー約定", 119),
             ("qty", "株数", 63),
             ("entry", "取得単価", 85),
             ("price", "現在値", 85),
@@ -300,6 +337,7 @@ class Monitor:
                 stretch=False,
                 anchor="e" if key in {"qty", "entry", "price", "diff", "net"} else "w",
             )
+        self.table.heading("source", text="価格の種類・状態 ↕", command=self.sort_source)
         for tag, colour in PROFIT_COLOURS.items():
             self.table.tag_configure(tag, foreground=colour)
         vbar = ttk.Scrollbar(grid, orient="vertical", command=self.table.yview)
@@ -318,7 +356,7 @@ class Monitor:
         ttk.Label(toolbar, textvariable=self.title, font=("Yu Gothic UI", 12, "bold")).pack(
             side="left"
         )
-        for value, label in (("D", "日足"), ("1M", "1分足")):
+        for value, label in (("15M", "15分足"), ("5M", "5分足")):
             ttk.Radiobutton(
                 toolbar, text=label, value=value, variable=self.period, command=self.select
             ).pack(side="right")
@@ -351,6 +389,42 @@ class Monitor:
             self.render()
         self.timer = self.window.after(180, self.poll)
 
+    def sort_source(self, descending=None):
+        self.source_descending = (
+            (self.source_descending is False) if descending is None else descending
+        )
+        label = "価格の種類・状態 " + ("▼" if self.source_descending else "▲")
+        self.table.heading("source", text=label)
+        self.sort_button.configure(text=label)
+        self.order_rows()
+        return "break"
+
+    def order_rows(self):
+        if self.source_descending is None:
+            return
+        ordered = sorted(
+            self.rows, key=lambda iid: self.table.set(iid, "source"), reverse=self.source_descending
+        )
+        if tuple(ordered) != self.table.get_children():
+            self.table.set_children("", *ordered)
+
+    def render_fills(self, data, pick):
+        lines, notes = [], []
+        for plan, (_, day) in data.get("states", {}).items():
+            if pick not in ("全口座", plan):
+                continue
+            fills = data.get("fills", {}).get(plan)
+            label = "記録未確認" if fills is None else f"{len(fills)}件"
+            notes.append(f"{plan}（{day or '基準日未確認'}）{label}")
+            for code, side, qty, price in fills or ():
+                lines.append((plan, day, code, side, share_price(qty), share_price(price)))
+        self.fill_note.set("　".join(notes))
+        if lines != self.fill_values:
+            self.fills.delete(*self.fills.get_children())
+            for values in lines:
+                self.fills.insert("", "end", values=values)
+            self.fill_values = lines
+
     def render(self):
         d = self.data
         if not d:
@@ -359,6 +433,7 @@ class Monitor:
             self.status.set(d["error"])
             self.counts.set("")
             self.balance.set("")
+            self.render_fills({}, "全口座")
             self.rows = {}
             self.table.delete(*self.table.get_children())
             self.select()
@@ -368,6 +443,7 @@ class Monitor:
         if self.account.get() not in accounts:
             self.account.set(accounts[0])
         pick = self.account.get()
+        self.render_fills(d, pick)
         states = [
             f"{k}  {n if n is not None else '未確認'}{'銘柄' if n is not None else ''}"
             for k, (n, _) in d["states"].items()
@@ -405,6 +481,7 @@ class Monitor:
                 r["plan"],
                 r["code"][:4],
                 r["name"],
+                entry_status(r, now),
                 share_price(r["shares"]),
                 share_price(r["entry_price"]),
                 share_price(q.price) if q else "—",
@@ -419,8 +496,11 @@ class Monitor:
                 self.table.item(iid, **args)
             else:
                 self.table.insert("", "end", iid=iid, **args)
+        self.order_rows()
         if self.rows and not self.table.selection():
-            self.table.selection_set(next(iter(self.rows)))
+            first = self.table.get_children()[0]
+            self.table.selection_set(first)
+            self.table.focus(first)
         self.select()
 
     def select(self):
@@ -469,7 +549,7 @@ class Monitor:
 
     def describe(self, bar):
         at, o, h, low, c = bar
-        stamp = at.strftime("%Y/%m/%d %H:%M" if self.period.get() == "1M" else "%Y/%m/%d")
+        stamp = at.strftime("%Y/%m/%d %H:%M")
         self.detail.set(
             f"楽天RSS　{stamp}　 始 {share_price(o)}　高 {share_price(h)}　"
             f"安 {share_price(low)}　終 {share_price(c)} 円　（最新足は更新中の場合があります）"

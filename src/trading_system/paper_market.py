@@ -5,13 +5,14 @@ import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 from trading_system.plan_holdings import JST, HoldingsReader, positive
 from trading_system.plan_performance import performance
 from trading_system.research_panel import excel_clock, excel_date
 
+PERIOD_MINUTES = {"5M": 5, "15M": 15}
 CODE = re.compile(r"[0-9][0-9A-Z]{3}0")
 
 
@@ -133,17 +134,15 @@ def account_totals(states, rows, prices, now):
 
 def candles(rows, period, now):
     """Only accept unambiguous OHLC rows. Leave absent minutes empty on the chart."""
+    interval = PERIOD_MINUTES[period]
     result = {}
     conflicts = set()
     for row in rows:
         try:
             day, clock, *raw = row
-            if period == "1M":
-                at = market_stamp(day, clock)
-                if at.second or not valid_trade(at, now):
-                    continue
-            else:
-                at = datetime.combine(excel_date(day), time(), JST)
+            at = market_stamp(day, clock)
+            if at.second or at.minute % interval or not valid_trade(at, now):
+                continue
             o, h, low, c = (positive(v) for v in raw)
             if at > now or not all((o, h, low, c)) or not low <= min(o, c) <= max(o, c) <= h:
                 continue
@@ -153,9 +152,64 @@ def candles(rows, period, now):
         except (TypeError, ValueError, OverflowError):
             continue
     series = [(at, *result[at]) for at in sorted(result.keys() - conflicts)]
-    if period == "1M" and series:
+    if series:
         series = [bar for bar in series if bar[0].date() == series[-1][0].date()]
     return series
+
+
+def entry_status(row, now):
+    """Holdings are acquired lots. Show the booked date only for a complete entry."""
+    try:
+        day = date.fromisoformat(row["entry_date"])
+        mark = date.fromisoformat(row["holding_date"])
+    except (KeyError, TypeError, ValueError):
+        return "未確認"
+    if day <= mark <= now.date() and positive(row["entry_price"]) and positive(row["shares"]):
+        return f"買い約定 {day:%m/%d}"
+    return "未確認"
+
+
+def session_fills(project, plan, day, now):
+    """Read only the committed close corresponding to the account's displayed mark."""
+    try:
+        if date.fromisoformat(day) > now.date():
+            return None
+        path = project / "data/plan-forward/accounts" / plan / "sessions" / day / "close.json"
+        close = json.loads(path.read_bytes())
+        stamp = datetime.fromisoformat(close["recorded_at"])
+        if (
+            close["target"] != day
+            or close["account"]["last_mark"] != day
+            or stamp.utcoffset() is None
+            or stamp > now
+        ):
+            return None
+        modeled = "modeled_executions" in close
+        entries = close["modeled_executions" if modeled else "events"]
+        if not isinstance(entries, list):
+            return None
+        fills = []
+        for event in entries:
+            if modeled:
+                side = {"BUY": "買い約定", "SELL": "売り約定"}[event["side"]]
+                executed = event["exec_date"]
+            else:
+                side = {
+                    "BUY": "買い約定",
+                    "SELL_TIME": "売り約定",
+                    "SELL_STOP_OPEN": "売り約定",
+                    "SELL_STOP_INTRADAY": "売り約定",
+                }.get(event["action"])
+                if side is None:
+                    continue
+                executed = event["date"]
+            code, qty, price = event["code"], positive(event["shares"]), positive(event["price"])
+            if executed != day or not CODE.fullmatch(code) or not qty or not price:
+                return None
+            fills.append((code[:4], side, qty, price))
+        return fills
+    except (KeyError, ValueError, TypeError, OSError):
+        return None
 
 
 class Books:

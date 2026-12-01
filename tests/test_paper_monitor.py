@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import datetime
 from decimal import Decimal as D
@@ -14,6 +15,7 @@ def holding(key="A", **changes):
         code="123A0",
         shares=D(100),
         entry_price=D(1000),
+        entry_date="2026-11-27",
         acquisition_cost=D(100050),
         holding_date="2026-11-30",
         current_price=D(999),
@@ -93,16 +95,56 @@ def test_candles_keep_gaps_reject_conflicts_and_exclude_future():
     rows = [
         bar("2026/11/30", "15:30", 101),
         bar("2026/12/01", "09:00", 102),
-        bar("2026/12/01", "09:02", 103),
-        bar("2026/12/01", "09:02", 104),
-        bar("2026/12/01", "09:05", 101),
-        bar("2026/12/01", "09:10", 106),
-        bar("2026/12/01", "09:16", 102),
+        bar("2026/12/01", "09:05", 103),
+        bar("2026/12/01", "09:05", 104),
+        bar("2026/12/01", "09:10", 101),
+        bar("2026/12/01", "09:11", 102),
+        bar("2026/12/01", "09:15", 106),
+        bar("2026/12/01", "09:20", 102),
     ]
-    assert [b[0].minute for b in market.candles(rows, "1M", NOW)] == [0, 5]
-    assert (
-        len(market.candles([bar("2026/11/30", "", 101), bar("2026/12/01", "", 103)], "D", NOW)) == 2
-    )
+    assert [b[0].minute for b in market.candles(rows, "5M", NOW)] == [0, 10]
+    rows.extend([bar("2026/12/01", "12:00", 102), bar("2026/12/01", "12:30", 104)])
+    bars = market.candles(rows, "15M", NOW.replace(hour=13))
+    assert [b[0].strftime("%H:%M") for b in bars] == ["09:00", "12:30"]
+
+
+def test_only_booked_fills_are_displayed(tmp_path):
+    from datetime import timedelta
+
+    day = NOW.date().isoformat()
+    before = NOW - timedelta(seconds=1)
+    a = {"date": day, "code": "123A0", "shares": "100", "price": "321.5"}
+    b = {"exec_date": day, "code": "123A0", "shares": 100, "price": 322}
+    for key, records, expected in (
+        (
+            "A",
+            {"events": [dict(a, action=k) for k in ("BUY", "SKIP", "SELL_TIME", "WRITEOFF")]},
+            ["買い約定", "売り約定"],
+        ),
+        (
+            "B",
+            {"modeled_executions": [dict(b, side="BUY"), dict(b, side="SELL")]},
+            ["買い約定", "売り約定"],
+        ),
+        ("C500", {"modeled_executions": []}, []),
+        ("C500M", {"modeled_executions": [dict(b, side="BUY")]}, ["買い約定"]),
+    ):
+        root = tmp_path / "data/plan-forward/accounts" / key / "sessions" / day
+        root.mkdir(parents=True)
+        (root / "decision.json").write_text(json.dumps({"orders": [dict(b, side="BUY")]}))
+        assert market.session_fills(tmp_path, key, day, NOW) is None
+        close = dict(target=day, account={"last_mark": day}, recorded_at=NOW.isoformat(), **records)
+        (root / "close.json").write_text(json.dumps(close))
+        assert market.session_fills(tmp_path, key, day, before) is None
+        assert [r[1] for r in market.session_fills(tmp_path, key, day, NOW)] == expected
+    assert market.entry_status(holding(), NOW) == "買い約定 11/27"
+    for row in (
+        holding(entry_date=None),
+        holding(entry_date=day),
+        holding(shares=0),
+        holding(entry_price=None),
+    ):
+        assert market.entry_status(row, NOW) == "未確認"
 
 
 def test_monitor_switches_account_and_clears_previous_symbol_and_period(tmp_path, monkeypatch):
@@ -113,7 +155,7 @@ def test_monitor_switches_account_and_clears_previous_symbol_and_period(tmp_path
     try:
         view = monitor.Monitor(root, tmp_path)
         rows = [holding(), holding("B", code="34560")]
-        bars = market.candles([["2026/12/01", "09:00", 100, 105, 98, 104]], "1M", NOW)
+        bars = market.candles([["2026/12/01", "09:00", 100, 105, 98, 104]], "5M", NOW)
         view.data = dict(
             rows=rows,
             states={
@@ -122,30 +164,55 @@ def test_monitor_switches_account_and_clears_previous_symbol_and_period(tmp_path
                 "C500": (0, "2026-11-30"),
                 "C500M": (None, None),
             },
-            prices={},
+            fills={
+                "A": [("123A", "買い約定", 100, 1000)],
+                "B": [("3456", "売り約定", 100, 1250)],
+                "C500": [],
+                "C500M": None,
+            },
+            prices={"34560": market.Quote(D(1100), NOW, "楽天RSS")},
             feed=None,
             subscribed=0,
             issue="",
             now=NOW,
-            selected=("123A0", "1M"),
+            selected=("123A0", "5M"),
             bars=bars,
         )
         view.render()
         root.update()
         assert len(view.table.get_children()) == 2
-        assert view.points and view.worker.selection == ("123A0", "1M")
-        view.period.set("D")
+        assert view.points and view.worker.selection == ("123A0", "5M")
+        assert view.table.set("A/123A0", "fill") == "買い約定 11/27"
+        assert len(view.fills.get_children()) == 2
+        root.tk.call(view.table.heading("source", "command"))
+        assert view.table.get_children() == ("A/123A0", "B/34560")
+        view.sort_button.focus_force()
+        root.update()
+        view.sort_button.event_generate("<Down>")
+        root.update()
+        assert view.source_descending is True
+        assert view.table.get_children() == ("B/34560", "A/123A0")
+        assert view.table.selection() == ("A/123A0",)
+        view.render()
+        assert view.table.get_children() == ("B/34560", "A/123A0")
+        view.sort_button.event_generate("<Up>")
+        root.update()
+        assert view.table.get_children() == ("A/123A0", "B/34560")
+        view.period.set("15M")
         view.select()
         assert not view.points
         view.account.set("B")
         view.render()
-        assert view.worker.selection == ("34560", "D")
+        assert view.worker.selection == ("34560", "15M")
+        assert view.fills.item(view.fills.get_children()[0], "values")[3] == "売り約定"
         assert not view.points
         view.account.set("C500")
         view.render()
+        assert "0件" in view.fill_note.get()
         assert "保有なし" in view.title.get() and not view.table.get_children()
         view.account.set("C500M")
         view.render()
+        assert "記録未確認" in view.fill_note.get()
         assert "ご確認" in view.title.get()
     finally:
         root.destroy()

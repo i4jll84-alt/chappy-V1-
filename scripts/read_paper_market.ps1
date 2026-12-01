@@ -27,7 +27,7 @@ try {
             $selected = [string]$req.code
             $period = [string]$req.period
             if ($codes.Count -eq 0 -or @($codes | Where-Object {$_ -cnotmatch '^[0-9][0-9A-Z]{3}0$'}).Count -or
-                ($selected -and $selected -cnotin $codes) -or $period -cnotin @('1M','D')) {throw 'invalid_request'}
+                ($selected -and $selected -cnotin $codes) -or $period -cnotin @('5M','15M')) {throw 'invalid_request'}
             if ($null -eq $book) {
                 $excel = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')
                 if (-not $excel.Ready) {throw 'excel_busy'}
@@ -68,11 +68,12 @@ try {
                 }
             }
             $newBinding = "$selected/$period"
-            $limit = if ($period -eq '1M') {400} else {60}
+            $limit = if ($period -eq '5M') {80} else {30}
             if ($binding -cne $newBinding) {
                 $binding = $null
+                $previousEnd = [Math]::Max(3, [int]$chart.Cells.Item(1048576,1).End(-4162).Row)
                 $chart.Range('A1').ClearContents() | Out-Null
-                $chart.Range('A3:F405').ClearContents() | Out-Null
+                $chart.Range("A3:F$previousEnd").ClearContents() | Out-Null
                 if ($selected) {
                     $formula = '=RssChart(A2:F2,"'+$selected.Substring(0,4)+'.T","'+$period+'",'+$limit+')'
                     $chart.Range('A1').Formula2 = $formula
@@ -80,11 +81,13 @@ try {
                 $binding = $newBinding
                 $book.Saved = $true
             } elseif ($selected) {
-                $values = $chart.Range("A1:F$($limit+4)").Value2
-                $message = ([string]$values[1,1]) -split '=>',2
+                $message = ([string]$chart.Range('A1').Value2) -split '=>',2
                 if ($message.Count -eq 2 -and ($message[0].Trim() -creplace '^=@?(?:_xll\.)?','=') -ceq $formula -and $message[1].Trim() -ceq '配信中') {
                     $bars = [Collections.Generic.List[object]]::new()
-                    for ($i=3; $i -le $values.GetLength(0); $i++) {
+                    $end = [Math]::Max(3, [int]$chart.Cells.Item(1048576,1).End(-4162).Row)
+                    $first = [Math]::Max(3, $end-$limit-1)
+                    $values = $chart.Range("A${first}:F$end").Value2
+                    for ($i=1; $i -le $values.GetLength(0); $i++) {
                         if ($null -ne $values[$i,3] -and $null -ne $values[$i,6]) {
                             $bars.Add(@($values[$i,1],$values[$i,2],$values[$i,3],$values[$i,4],$values[$i,5],$values[$i,6]))
                         }
