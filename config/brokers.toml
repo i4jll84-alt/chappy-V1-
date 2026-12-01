@@ -11,7 +11,3 @@ account_alias = "paper-main"
 [brokers.tachibana]
 enabled = false
 account_alias = "paper-main"
-
-[brokers.mufg_esmart]
-enabled = false
-account_alias = "paper-main"

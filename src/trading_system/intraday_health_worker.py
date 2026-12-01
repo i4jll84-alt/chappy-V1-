@@ -12,6 +12,8 @@ from trading_system import intraday_health as health
 
 
 def run(project, broker, *, clock=health.now):
+    if broker not in health.TASKS:
+        raise ValueError("unknown_health_worker")
     root = project / "data" / health.FOLDERS[broker]
     moment = clock()
     if (project / "data/intraday-health/STOP").exists():
@@ -23,11 +25,6 @@ def run(project, broker, *, clock=health.now):
         return "market_closed"
     if any((root / name).exists() for name in ("STOP", "STOP.resuming")):
         return "manual_stop"
-    if broker == "kabu_panel":
-        from trading_system.research.c500_mufg import awaiting_program_start
-
-        if awaiting_program_start(project, moment):
-            return "awaiting_program_start"
     active = launcher.lock_active(root / "writer.lock")
     if broker == "gui":
         if not active:
@@ -35,7 +32,7 @@ def run(project, broker, *, clock=health.now):
         return "desktop_present"
     settings = health.read_json(project / "data/desktop-launcher/settings.json")
     settings = launcher.validate_settings(settings) if settings else launcher.default_settings()
-    source, field = ("rakuten", "rakuten_app") if broker == "panel" else ("mufg_esmart", "mufg_app")
+    source, field = "rakuten", "rakuten_app"
     launcher.ensure_broker_app(project, source, Path(settings[field]))
     if active:
         status = health.read_json(root / "status.json", {})
@@ -52,7 +49,7 @@ def run(project, broker, *, clock=health.now):
         stale = any(
             x in current["issues"] for x in ("saved_observations_stale", "market_data_stale")
         )
-        if status.get("state") in health.WAITING or not stale:
+        if not stale:
             return "collector_already_active"
         if moment.time() >= health.walltime(15, 25):
             return "close_auction_restart_deferred"
@@ -69,16 +66,9 @@ def run(project, broker, *, clock=health.now):
             return "manual_stop"
         if clock().time() >= health.walltime(15, 30):
             return "outside_checks"
-    if broker == "panel":
-        from trading_system.research.paired_start import main
+    from trading_system.research.paired_start import main
 
-        main()
-    else:
-        from trading_system import kabu_study
-        from trading_system.research.shared_market import after_stop
-
-        kabu_study.run(project, time.time_ns(), "none")
-        after_stop(project, moment.date(), "mufg_esmart")
+    main()
     return "collector_completed"
 
 

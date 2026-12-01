@@ -1,12 +1,45 @@
-"""State and operator guidance for the two independent research recorders."""
+"""State and operator guidance for the Rakuten research recorder."""
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 JST = ZoneInfo("Asia/Tokyo")
 
 
+def board_status(data):
+    state = data.get("rakuten_board_state")
+    targets = data.get("rakuten_board_targets", 0)
+    samples = data.get("rakuten_board_samples", 0)
+    if state in {"unavailable", "invalid_snapshot"}:
+        return "プランB板の取得を確認できません。楽天RSSの接続・板用Excelを確認してください。", True
+    if targets > 0:
+        if state != "read" or samples != targets:
+            return (
+                f"プランB板の保存不足（今回 {samples}/{targets}銘柄）。"
+                "板用Excelを確認してください。",
+                True,
+            )
+        return (
+            f"プランB板の原本保存 {samples}/{targets}銘柄（気配の鮮度・約定条件は別途判定）。",
+            False,
+        )
+    return "", False
+
+
 def active_status(broker, data, now):
+    detail = recorder_status(broker, data, now)
+    saved = datetime.fromisoformat(data["updated_at"]).astimezone(JST)
+    local = now.astimezone(JST)
+    if broker != "panel" or not timedelta(0) <= local - saved <= timedelta(seconds=90):
+        return detail
+    board, issue = board_status(data)
+    if issue:
+        detail = detail.replace("準備完了・", "").replace("操作は不要です。", "")
+        return board + " ／ " + detail
+    return detail + (" ／ " + board if board else "")
+
+
+def recorder_status(broker, data, now):
     state, reason = data["state"], data.get("reason")
     updated = datetime.fromisoformat(data["updated_at"])
     if updated.utcoffset() is None:
@@ -19,12 +52,6 @@ def active_status(broker, data, now):
         return "銘柄の照合待ち。研究用Excelの銘柄・シートを確認してください。"
     if state == "clock_regression":
         return "読取時刻に不整合があります。PCの日時を確認してください。"
-    if state == "waiting_for_station":
-        return "API待ち。kabuステーションにログインし、API設定を確認してください。"
-    if state == "prompt":
-        return "入力待ち。PCの専用画面で本番用APIパスワードを入力してください。"
-    if state == "authenticating":
-        return "API認証中。応答をお待ちください。"
     if state in {"not_started", "stopped", "failed", "needs_review"}:
         return "終了処理中。保存結果をお待ちください。"
     if state == "starting":
@@ -72,49 +99,6 @@ def active_status(broker, data, now):
             )
         return panel_read_status(data, local, saved, total)
 
-    clock = local.time()
-    preopen = clock < time(9)
-    lunch = time(11, 30) <= clock < time(12, 30)
-    regular = time(9) <= clock < time(11, 30) or time(12, 30) <= clock < time(15, 30)
-    if state == "recording" and broker == "kabu_panel":
-        if reason in {"board_http_429", "token_http_429"}:
-            return "APIの流量制限・自動再試行中。そのままお待ちください。"
-        if reason == "network_request_failed":
-            return "通信再試行中。kabuステーションのログイン・API設定を確認してください。"
-        if reason == "token_expired":
-            return "APIを再認証中。応答をお待ちください。"
-        if reason not in {"observed_book", "incomplete_or_crossed_book", "ok", None}:
-            return "API応答を再確認中。kabuステーションの状態を確認してください。"
-        count = data.get("board_reads", 0)
-        if not count:
-            return "API接続・初回の板待ち。応答をお待ちください。"
-        if (local - saved).total_seconds() > 90:
-            return f"板の巡回更新待ち（前回 {stamp}）。kabuステーションの接続を確認してください。"
-        if local.weekday() >= 5:
-            return f"週末・板を巡回中（状態更新 {stamp}）。操作は不要です。"
-        total = data.get("target_symbols", 31)
-        n = data.get("current_day_board_symbols")
-        if n is None:
-            # Older recorders only report the number of polls.
-            phase = "寄り付き待ち" if preopen else "板を巡回中"
-            return f"{phase}（累計{count}回照会、状態更新 {stamp}）。自動取得中です。"
-        last = data.get("last_board_at")
-        if not last:
-            return "初回の板待ち。自動で再確認します。"
-        last = datetime.fromisoformat(last).astimezone(JST).strftime("%H:%M:%S")
-        if preopen:
-            return f"準備完了・寄り付き待ち（板応答保存 {last}）。操作は不要です。"
-        if lunch or not regular:
-            phase = "昼休み" if lunch else "引け後"
-            return f"{phase}・当日時刻の板・約定 {n}/{total}銘柄（最終保存 {last}）。"
-        if n == 0:
-            if clock < time(9, 5):
-                return f"寄り付き・当日データ待ち（板応答保存 {last}）。自動取得中です。"
-            return (
-                f"当日時刻の板・約定 0/{total}銘柄（保存 {last}）。"
-                "取引日なら接続を確認してください。"
-            )
-        return f"板を巡回中・当日時刻 {n}/{total}銘柄（最終保存 {last}）。自動取得中です。"
     return "起動中・今回の状態を待っています。"
 
 
@@ -176,16 +160,8 @@ def terminal_guidance(state, reason):
         return "停止。再開するには「プログラム開始」を押してください。"
     if reason == "outside_start_hours":
         return "開始時間外。日中の研究取得は6:00からです。"
-    if reason == "registration_limit":
-        return "登録上限。kabuステーションの登録銘柄を確認して再開してください。"
-    if reason == "station_wait_timeout" or reason == "network_request_failed":
-        return "接続未完了。kabuステーションの起動・ログイン・API設定を確認して再開してください。"
-    if reason == "api_password_format_invalid":
-        return "APIパスワードを確認して研究取得を開始し、専用画面に再入力してください。"
-    if reason and reason.startswith("token_http_"):
-        return "API認証・通信を確認してください。ログインとAPI設定を確認して再開してください。"
     if state == "failed":
-        return "異常終了。API設定・保存先を確認して再開してください。"
+        return "異常終了。Excel・RSS接続・保存先を確認して再開してください。"
     if state == "needs_review":
-        return "取得が未完了です。API設定・保存先を確認して再開してください。"
+        return "取得が未完了です。Excel・RSS接続・保存先を確認して再開してください。"
     return None

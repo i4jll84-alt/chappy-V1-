@@ -22,10 +22,8 @@ PROJECT = Path(__file__).resolve().parents[2]
 TASKS = {
     "gui": "JPX-IntradayHealth-Desktop",
     "panel": "JPX-IntradayHealth-Rakuten",
-    "kabu_panel": "JPX-IntradayHealth-Kabucom",
 }
-FOLDERS = {"gui": "desktop-launcher", "panel": "rss-panel", "kabu_panel": "mufg-panel"}
-WAITING = {"prompt", "waiting_for_station", "authenticating"}
+FOLDERS = {"gui": "desktop-launcher", "panel": "rss-panel"}
 REOPEN = {"workbook_not_found", "excel_not_registered"}
 
 
@@ -110,15 +108,11 @@ def database_tail(path, broker):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         limit = time.monotonic() + 2
         db.set_progress_handler(lambda: int(time.monotonic() > limit), 1000)
-        if broker == "panel":
-            rows = db.execute(
-                "SELECT id,known_at,state,raw_gzip FROM frames ORDER BY id DESC LIMIT 32"
-            ).fetchall()
-        else:
-            rows = db.execute(
-                "SELECT id,known_at,quality,raw_board_gzip,symbol,operation "
-                "FROM samples ORDER BY id DESC LIMIT 128"
-            ).fetchall()
+        if broker != "panel":
+            raise ValueError("unknown_health_collector")
+        rows = db.execute(
+            "SELECT id,known_at,state,raw_gzip FROM frames ORDER BY id DESC LIMIT 32"
+        ).fetchall()
     return rows
 
 
@@ -139,40 +133,59 @@ def data_health(project, broker, moment, *, target_symbols=31):
         if (moment - stamp(row[1])).total_seconds() > 300 or not row[3]:
             continue
         payload = json.loads(gzip.decompress(row[3]))
-        if broker == "panel":
-            if row[2] != "read":
-                continue
-            from trading_system.research_panel import excel_clock, excel_date
+        if row[2] != "read":
+            continue
+        from trading_system.research_panel import excel_clock, excel_date
 
-            for item in payload.get("items", []):
-                for bar in item.get("bars", []):
-                    try:
-                        if not all(type(v) in (int, float) and v > 0 for v in bar[2:6]):
-                            continue
-                        value = datetime.combine(excel_date(bar[0]), excel_clock(bar[1]), JST)
-                        if value <= moment and value.date() == moment.date():
-                            stamps.append(value.isoformat())
-                            symbols.add(item["symbol"])
-                    except (ValueError, TypeError, IndexError, OverflowError):
+        for item in payload.get("items", []):
+            for bar in item.get("bars", []):
+                try:
+                    if not all(type(v) in (int, float) and v > 0 for v in bar[2:6]):
                         continue
-        else:
-            if row[5] != "board" or row[2] not in {"observed_book", "incomplete_or_crossed_book"}:
-                continue
-            symbols.add(row[4])
-            for key in ("BidTime", "AskTime", "CurrentPriceTime"):
-                value = payload.get(key)
-                if value:
-                    try:
-                        if trading_age(value, moment) != math.inf:
-                            stamps.append(stamp(value).isoformat())
-                    except (ValueError, TypeError):
-                        continue
+                    value = datetime.combine(excel_date(bar[0]), excel_clock(bar[1]), JST)
+                    if value <= moment and value.date() == moment.date():
+                        stamps.append(value.isoformat())
+                        symbols.add(item["symbol"])
+                except (ValueError, TypeError, IndexError, OverflowError):
+                    continue
     result["recent_symbols"] = len(symbols)
     result["latest_market_at"] = max(stamps, key=stamp) if stamps else None
     if not stamps or min(trading_age(x, moment) for x in stamps) > 300:
         result["issues"].append("market_data_stale")
-    if broker == "kabu_panel" and len(symbols) < target_symbols:
-        result["issues"].append("board_cycle_incomplete")
+    return result
+
+
+def board_health(project, status, moment):
+    """Receipt health is separate from executable quotes and from research-chart health."""
+    state = status.get("rakuten_board_state")
+    targets = status.get("rakuten_board_targets", 0)
+    samples = status.get("rakuten_board_samples", 0)
+    result = {"targets": targets, "samples": samples, "state": state, "issues": []}
+    if state in {"unavailable", "invalid_snapshot"}:
+        result["issues"].append("rakuten_board_unavailable")
+    if not targets:
+        return result
+    if state != "read" or samples != targets:
+        result["issues"].append("rakuten_board_samples_incomplete")
+    path = project / "data/rss-panel/research.sqlite"
+    if not path.is_file():
+        result["issues"].append("rakuten_board_no_saved_samples")
+        return result
+    try:
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        ) as db:
+            row = db.execute(
+                "SELECT id,known_at FROM rakuten_board_samples ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            result["issues"].append("rakuten_board_no_saved_samples")
+        else:
+            result.update(latest_id=row[0], latest_received_at=row[1])
+            if not -5 <= (moment - stamp(row[1])).total_seconds() <= 180:
+                result["issues"].append("rakuten_board_receipts_stale")
+    except (sqlite3.Error, ValueError, TypeError):
+        result["issues"].append("rakuten_board_inspection_unavailable")
     return result
 
 
@@ -196,30 +209,19 @@ def snapshot(project, moment=None, *, active=None):
             if broker != "gui":
                 status = read_json(root / "status.json", {})
                 item["state"], item["reason"] = status.get("state"), status.get("reason")
-                item["reported_today_symbols"] = status.get(
-                    "current_day_chart_symbols"
-                    if broker == "panel"
-                    else "current_day_board_symbols"
-                )
+                item["reported_today_symbols"] = status.get("current_day_chart_symbols")
                 item["target_symbols"] = status.get("target_symbols", 31)
-                if status.get("state") in WAITING:
-                    item["issues"].append("operator_authentication_required")
                 if status.get("state") in {"failed", "needs_review", "not_started", "stopped"}:
                     item["issues"].append("collector_not_recording")
                 observed_at = moment + timedelta(seconds=time.monotonic() - started)
-                if broker == "kabu_panel" and not item["active"]:
-                    from trading_system.research.c500_mufg import awaiting_program_start
-
-                    if awaiting_program_start(project, moment):
-                        item["issues"].append("awaiting_program_start")
-                if status.get("c500_capacity_omissions"):
-                    item["issues"].append("c500_board_capacity")
                 if status.get("research_panel_issue"):
                     item["issues"].append("research_panel_unavailable")
                 item["data"] = data_health(
                     project, broker, observed_at, target_symbols=item["target_symbols"]
                 )
                 item["issues"].extend(item["data"]["issues"])
+                item["board"] = board_health(project, status, observed_at)
+                item["issues"].extend(item["board"]["issues"])
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             item["issues"].append("inspection_unavailable")
             item["error_type"] = type(exc).__name__
@@ -254,17 +256,13 @@ def start_task(broker):
 def recovery_actions(before, starter):
     actions = []
     for broker, item in before["components"].items():
-        if item["manual_stop"] or {"inspection_unavailable", "awaiting_program_start"}.intersection(
-            item["issues"]
-        ):
+        if broker not in TASKS or item["manual_stop"] or "inspection_unavailable" in item["issues"]:
             continue
         recoverable = (
             not item["active"]
             or (broker == "panel" and item.get("reason") in REOPEN)
-            or item.get("state") == "waiting_for_station"
             or (
                 broker != "gui"
-                and item.get("state") not in WAITING
                 and any(
                     x in item["issues"] for x in ("saved_observations_stale", "market_data_stale")
                 )
@@ -324,7 +322,7 @@ def run(
             sleeper(75 if report["actions"] else 20)
             after = probe(project, clock())
             # A recent status alone cannot prove that the collector is advancing.
-            for broker in ("panel", "kabu_panel"):
+            for broker in ("panel",):
                 old = before["components"][broker].get("data", {}).get("latest_id")
                 new = after["components"][broker].get("data", {}).get("latest_id")
                 if old is not None and new is not None and new <= old:

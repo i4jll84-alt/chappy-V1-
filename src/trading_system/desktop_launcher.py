@@ -1,4 +1,4 @@
-"""One local control panel for the existing Rakuten and MUFG read-only collectors."""
+"""Local control panel for the Rakuten read-only collectors."""
 
 import json
 import os
@@ -15,20 +15,16 @@ from trading_system.research_status import active_status, terminal_guidance
 from trading_system.rss_stop import publish_stop, stop_ticket
 from trading_system.tk_startup import create_window
 
-BROKERS = ("rakuten", "mufg_esmart")
-RESEARCH = {"rakuten": "panel", "mufg_esmart": "kabu_panel"}
+BROKERS = ("rakuten",)
+RESEARCH = {"rakuten": "panel"}
 CAPTURES = (*BROKERS, *RESEARCH.values())
 NAMES = {
     "rakuten": "楽天 接続確認",
-    "mufg_esmart": "カブコム 接続確認",
-    "panel": "楽天・比較用研究取得",
-    "kabu_panel": "カブコム研究・プランB板取得",
+    "panel": "楽天・研究取得／プランB板",
 }
 ROOTS = {
     "rakuten": "rss-continuous",
-    "mufg_esmart": "mufg-continuous",
     "panel": "rss-panel",
-    "kabu_panel": "mufg-panel",
 }
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -38,7 +34,6 @@ def default_settings():
     return {
         "brokers": list(BROKERS),
         "rakuten_app": str(local / "MarketSpeed2/Bin/MarketSpeed2.exe"),
-        "mufg_app": str(local / "kabuStation/KabuS.exe"),
     }
 
 
@@ -52,7 +47,9 @@ def open_vendor(name, path):
 
 def ensure_broker_app(project, source, path):
     """Run outside Tk. Only open an app if the current Windows session lacks it."""
-    name = "rakuten_app" if source == "rakuten" else "mufg_app"
+    if source != "rakuten":
+        raise ValueError("Unsupported broker")
+    name = "rakuten_app"
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     if not path.is_file():
         raise FileNotFoundError
@@ -92,26 +89,24 @@ def prepare_research_app(project, source, path, requested):
 
 
 def validate_settings(value):
-    if not isinstance(value, dict) or set(value) != {
-        "brokers",
-        "rakuten_app",
-        "mufg_app",
-    }:
+    """Migrate old broker choices to Rakuten while preserving its local application path."""
+    required = {"brokers", "rakuten_app"}
+    if not isinstance(value, dict) or set(value) not in (required, required | {"mufg_app"}):
         raise ValueError("設定ファイルの形式を確認してください。")
     brokers = value["brokers"]
     if (
         not isinstance(brokers, list)
         or not brokers
-        or any(b not in BROKERS for b in brokers)
+        or any(b not in {"rakuten", "mufg_esmart"} for b in brokers)
         or len(brokers) != len(set(brokers))
     ):
-        raise ValueError("起動する証券会社を選択してください。")
-    for name in ("rakuten_app", "mufg_app"):
-        if not isinstance(value[name], str):
-            raise ValueError("アプリの保存先を確認してください。")
-        if value[name] and Path(value[name]).suffix.lower() not in {".lnk", ".exe"}:
-            raise ValueError("アプリ本体かショートカットを指定してください。")
-    return value.copy()
+        raise ValueError("起動する証券会社の設定を確認してください。")
+    app = value["rakuten_app"]
+    if not isinstance(app, str):
+        raise ValueError("アプリの保存先を確認してください。")
+    if app and Path(app).suffix.lower() not in {".lnk", ".exe"}:
+        raise ValueError("アプリ本体かショートカットを指定してください。")
+    return {"brokers": ["rakuten"], "rakuten_app": app}
 
 
 def save_settings(path, value):
@@ -230,7 +225,7 @@ def research_result(project, requested_ns=0, broker="panel"):
         guidance = terminal_guidance(data["state"], reason)
         if reason == "close_daily_book_manually":
             return f"前回 {stamp:%m/%d %H:%M}：当日用の研究ブックを閉じてください。"
-        if broker == "kabu_panel" or data["state"] == "not_started":
+        if data["state"] == "not_started":
             detail = guidance or "停止。再開するには「プログラム開始」を押してください。"
             if reason == "one_pass_complete":
                 total = data.get("target_symbols", 31)
@@ -286,26 +281,8 @@ def lock_active(lock):
     return False
 
 
-def archive_mufg_stop(project):
-    """Called only after the operator explicitly confirms resuming a stopped collector."""
-    from trading_system.brokers.locking import single_writer
-
-    root = collector_root(project, "mufg_esmart")
-    with single_writer(root):
-        stop = root / "STOP"
-        if stop.exists():
-            history = root / "stop-history"
-            history.mkdir(exist_ok=True)
-            stop.replace(history / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + uuid4().hex))
-
-
 def request_stop(project, broker):
-    root = collector_root(project, broker)
-    if broker in ("rakuten", "panel", "kabu_panel"):
-        publish_stop(root)
-        return
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "STOP").write_text("stop requested from desktop launcher", encoding="utf-8")
+    publish_stop(collector_root(project, broker))
 
 
 def rss_cutoff(requested_ns):
@@ -333,18 +310,6 @@ def launch_command(project, broker, *, resume_stop="none", cutoff=None):
             "-Action",
             "Start",
         ]
-    if broker == "mufg_esmart":
-        return [
-            str(project / ".venv" / "Scripts" / "python.exe"),
-            "-B",
-            "-X",
-            "utf8",
-            "-m",
-            "trading_system.brokers.mufg_esmart.capture",
-            "--prompt",
-            "--root",
-            str(collector_root(project, broker)),
-        ]
     raise ValueError("Unsupported broker")
 
 
@@ -370,7 +335,10 @@ class Launcher:
         self.settings = default_settings()
         if self.settings_path.exists():
             try:
-                self.settings = validate_settings(json.loads(self.settings_path.read_text("utf-8")))
+                previous_settings = json.loads(self.settings_path.read_text("utf-8"))
+                self.settings = validate_settings(previous_settings)
+                if self.settings != previous_settings:
+                    save_settings(self.settings_path, self.settings)
             except (ValueError, OSError):
                 messagebox.showwarning(
                     "設定", "保存済み設定を読み込めません。初期設定を表示します。"
@@ -408,20 +376,8 @@ class Launcher:
         ttk.Label(frame, text="個別株データ取得", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             frame,
-            text="「プログラム開始」で選択した証券会社の取得を開始します。プランB板口座の稼働中は三菱UFJの板も取得します。",
+            text="「プログラム開始」で楽天の研究データとプランBの板を取得します。",
         ).pack(anchor="w", pady=(4, 8))
-        selection = ttk.LabelFrame(frame, text="対象の証券会社", padding=12)
-        selection.pack(fill="x")
-        current = self.settings["brokers"]
-        self.mode = tk.StringVar(value="both" if len(current) == 2 else current[0])
-        for value, label in (
-            ("rakuten", "楽天証券"),
-            ("mufg_esmart", "カブコム"),
-            ("both", "両方"),
-        ):
-            ttk.Radiobutton(selection, text=label, value=value, variable=self.mode).pack(
-                side="left", padx=(0, 30)
-            )
         preparation = ttk.Frame(frame)
         preparation.pack(fill="x", pady=8)
         ttk.Button(
@@ -429,17 +385,12 @@ class Launcher:
             text="MARKET SPEED II",
             command=lambda: self.open_app("rakuten_app"),
         ).pack(side="left", padx=7)
-        ttk.Button(
-            preparation,
-            text="kabuステーション",
-            command=lambda: self.open_app("mufg_app"),
-        ).pack(side="left", padx=7)
         ttk.Button(preparation, text="楽天用Excelを開く", command=self.open_rakuten_workbooks).pack(
             side="left", padx=7
         )
         ttk.Label(
             frame,
-            text="楽天：ログイン後、ExcelのRSSが「未接続」なら接続してください。\nカブコム：APIパスワードは開始時に入力します。保存しません。",
+            text="楽天：ログイン後、ExcelのRSSが「未接続」なら接続してください。",
             wraplength=740,
             justify="left",
         ).pack(anchor="w", pady=(0, 12))
@@ -478,7 +429,7 @@ class Launcher:
         ttk.Label(
             frame,
             text=(
-                "証券データ取得では楽天の分足・気配、カブコムの板を記録します。楽天の研究用Excelは自動で開きます。\n"
+                "楽天の分足・気配・板を記録します。楽天の研究用Excelは自動で開きます。\n"
                 "場中の継続取得は16時で終了。引け後の証券データ取得は市況を一度読み取ります。\n"
                 "現在は取得・ペーパートレード用です。実発注は無効です。"
             ),
@@ -486,7 +437,7 @@ class Launcher:
             justify="left",
         ).pack(anchor="w")
         self.message = tk.StringVar(
-            value="ログインや入力が必要な場合は、稼働状態の各社の案内に従ってください。"
+            value="ログインが必要な場合は、稼働状態の案内に従ってください。"
         )
         ttk.Label(frame, textvariable=self.message, foreground="#7A233B", wraplength=740).pack(
             anchor="w", pady=(12, 0)
@@ -495,7 +446,7 @@ class Launcher:
         self.refresh()
 
     def selected(self):
-        return list(BROKERS) if self.mode.get() == "both" else [self.mode.get()]
+        return list(BROKERS)
 
     def start_daily_save(self):
         if self.daily_task is not None:
@@ -672,12 +623,6 @@ class Launcher:
                 resume_stop = stop_ticket(marker, requested)
             # Check all selections before launching any, so partial starts are explicit.
             for broker in chosen:
-                if broker == "mufg_esmart" and self.busy("kabu_panel"):
-                    messagebox.showinfo(
-                        "接続確認",
-                        "カブコムの研究取得中です。接続確認は取得終了後に行えます。",
-                    )
-                    return
                 if self.busy(broker):
                     messagebox.showinfo(
                         "起動済み", NAMES[broker] + "は起動中です。二重起動しません。"
@@ -692,16 +637,6 @@ class Launcher:
             ):
                 messagebox.showerror("Excel", "楽天用Excelシートが見つかりません。")
                 return
-            if (
-                "mufg_esmart" in chosen
-                and (collector_root(self.project, "mufg_esmart") / "STOP").exists()
-            ):
-                if not messagebox.askyesno(
-                    "取得の再開",
-                    "カブコムの停止要求が残っています。\n停止済みの取得を再開しますか？停止要求は履歴へ保存します。",
-                ):
-                    return
-                archive_mufg_stop(self.project)
             self.settings["brokers"] = chosen
             save_settings(self.settings_path, self.settings)
             # A modal confirmation above may have crossed the cutoff or midnight.
@@ -732,27 +667,16 @@ class Launcher:
     def start_research(self):
         from tkinter import messagebox
 
-        from trading_system.research import c500_mufg
-        from trading_system.storage.store import atomic_write
-
         requested = time_ns()
-        local = datetime.fromtimestamp(requested / 1e9, c500_mufg.JST)
         late = requested // 1_000_000_000 >= rss_cutoff(requested)
-        chosen = self.selected()
-        sources = list(chosen)
-        settings = {**self.settings, "brokers": chosen}
+        sources = list(BROKERS)
+        settings = validate_settings(self.settings)
         try:
             save_settings(self.settings_path, settings)
-            if not late and local.hour >= 6 and c500_mufg.enabled(self.project):
-                receipt = c500_mufg.start_receipt(self.project, local)
-                if not receipt.exists():
-                    atomic_write(receipt, json.dumps({"requested_at": local.isoformat()}).encode())
-                if "mufg_esmart" not in sources:
-                    sources.append("mufg_esmart")
         except (OSError, ValueError, KeyError, TypeError):
             messagebox.showerror(
                 "プログラム開始",
-                "証券会社の選択・開始記録を保存できません。設定と保存先を確認してください。",
+                "起動設定を保存できません。設定と保存先を確認してください。",
             )
             return
         self.settings = settings
@@ -764,18 +688,13 @@ class Launcher:
             try:
                 if self.busy(broker) and broker in self.stopping:
                     continue
-                if source == "mufg_esmart" and not self.busy(broker) and self.busy(source):
-                    self.start_notes[broker] = (
-                        "接続確認中。終了後に「プログラム開始」を押してください。"
-                    )
-                    continue
                 self.stopping.discard(broker)
                 if datetime.fromtimestamp(requested / 1e9, ZoneInfo("Asia/Tokyo")).hour < 6:
                     self.start_notes[broker] = (
                         "開始時間外。6:00以降に「プログラム開始」を押してください。"
                     )
                     continue
-                key = "rakuten_app" if source == "rakuten" else "mufg_app"
+                key = "rakuten_app"
                 task = self.vendor_executor.submit(
                     prepare_research_app, self.project, source, Path(settings[key]), requested
                 )
@@ -784,7 +703,7 @@ class Launcher:
                 self.start_notes[broker] = (
                     "起動を確認できません。設定を確認して再度開始してください。"
                 )
-        self.message.set("選択した証券会社の状態と必要な操作は「稼働状態」で確認できます。")
+        self.message.set("楽天の取得状態と必要な操作は「稼働状態」で確認できます。")
         self.refresh_research_starts()
 
     def refresh_research_starts(self):
@@ -815,11 +734,6 @@ class Launcher:
             try:
                 if self.busy(broker):
                     continue
-                if broker == "kabu_panel" and self.busy("mufg_esmart"):
-                    self.start_notes[broker] = (
-                        "接続確認中。終了後に「プログラム開始」を押してください。"
-                    )
-                    continue
                 self.launch_research(broker, requested, late)
             except (OSError, ValueError):
                 self.start_notes[broker] = (
@@ -830,9 +744,9 @@ class Launcher:
         root = collector_root(self.project, broker)
         marker = root / "STOP"
         resume = stop_ticket(marker if marker.exists() else root / "STOP.resuming", requested)
-        module = (
-            "trading_system.research_panel" if broker == "panel" else "trading_system.kabu_study"
-        )
+        if broker != "panel":
+            raise ValueError("Unsupported research collector")
+        module = "trading_system.research_panel"
         self.children[broker] = subprocess.Popen(
             [
                 str(self.project / ".venv/Scripts/python.exe"),
@@ -885,15 +799,12 @@ class Launcher:
 
         dialog = tk.Toplevel(self.window)
         dialog.title("共通起動の設定")
-        dialog.geometry("760x350")
+        dialog.geometry("760x280")
         dialog.transient(self.window)
         frame = ttk.Frame(dialog, padding=20)
         frame.pack(fill="both", expand=True)
         fields = {}
-        for name, label in (
-            ("rakuten_app", "MARKET SPEED II"),
-            ("mufg_app", "kabuステーション"),
-        ):
+        for name, label in (("rakuten_app", "MARKET SPEED II"),):
             ttk.Label(frame, text=label).pack(anchor="w")
             row = ttk.Frame(frame)
             row.pack(fill="x", pady=(3, 12))
@@ -910,7 +821,7 @@ class Launcher:
             ttk.Button(row, text="参照", command=choose).pack(side="right", padx=(8, 0))
         ttk.Label(
             frame,
-            text="起動対象の選択も一緒に保存します。APIパスワードやログイン情報は保存しません。",
+            text="楽天アプリの保存先を設定します。ログイン情報は保存しません。",
             wraplength=700,
         ).pack(anchor="w", pady=6)
         ttk.Label(
@@ -947,10 +858,7 @@ class Launcher:
         for broker in CAPTURES:
             try:
                 child = self.children.get(broker)
-                # The kabu research collector also holds the connection check's writer lock.
                 active = self.busy(broker)
-                if broker == "mufg_esmart" and active and self.busy("kabu_panel"):
-                    active = child is not None and child.poll() is None
                 if active:
                     text = (
                         "停止処理中 / 保存完了を待っています"

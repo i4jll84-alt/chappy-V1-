@@ -166,6 +166,14 @@ def prepare(
     )
 
 
+class BoardOrderReview(ValueError):
+    """Unresolved board orders prevent the entire paper close from being posted."""
+
+    def __init__(self, orders):
+        super().__init__(orders[0]["issue"])
+        self.orders = orders
+
+
 def simulate(project, scratch, decision, capital, bars, previous, stopped, *, broker=None):
     day = decision["target"]
     runner = runtime.native_runner(project, scratch, capital, decision["native"])
@@ -177,6 +185,7 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
     reasons = {}
     rows = []
     evidence = {}
+    unresolved = []
     entries = {c: (p["entry_date"], p["entry_price"]) for c, p in positions.items()}
     marks = {}
 
@@ -228,15 +237,21 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
             reasons[code] = row.get("stop_reason", "stop_loss_atr")
         if broker is not None:
             atr = pending[code]["selection_atr14"] if label.startswith("買い#") else None
-            executions, evidence[code] = broker.order(
-                project,
-                day,
-                row,
-                b,
-                atr,
-                runner.cfg.atr_mult,
-                **({"hard_stop_loss_pct": rate} if rate is not None else {}),
-            )
+            try:
+                executions, evidence[code] = broker.order(
+                    project,
+                    day,
+                    row,
+                    b,
+                    atr,
+                    runner.cfg.atr_mult,
+                    **({"hard_stop_loss_pct": rate} if rate is not None else {}),
+                )
+            except ValueError as exc:
+                if broker.MODEL != "rakuten_rss_board_v1":
+                    raise
+                unresolved.append(dict(code=code, instruction=label, issue=str(exc)))
+                continue
             for side, px, qty, clock, oid in executions:
                 fill(code, side, px, qty, clock, oid)
                 if side == "BUY":
@@ -274,6 +289,8 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
                     qty,
                     "09:00:00" if opening <= stop else "15:29:59",
                 )
+    if unresolved:
+        raise BoardOrderReview(unresolved)
     rows.sort(key=lambda row: row["exec_time"])
     for seq, row in enumerate(rows, 1):
         row["seq"] = seq
@@ -342,10 +359,28 @@ def simulate(project, scratch, decision, capital, bars, previous, stopped, *, br
 
 
 def advance(
-    project, book, *, start, capital, now, entry_profile=None, broker=None, hard_stop_loss_pct=None
+    project,
+    book,
+    *,
+    start,
+    capital,
+    now,
+    entry_profile=None,
+    broker=None,
+    broker_transition=None,
+    hard_stop_loss_pct=None,
 ):
     version = entry_profile.version if entry_profile else runtime.VERSION
-    execution_model = broker.MODEL if broker is not None else "daily_bar_v1"
+
+    def broker_on(day):
+        if broker_transition and day < broker_transition[0]:
+            return broker_transition[1]
+        return broker
+
+    def model_on(day):
+        source = broker_on(day)
+        return source.MODEL if source is not None else "daily_bar_v1"
+
     elapsed = monotonic()
 
     def stamp():
@@ -386,17 +421,17 @@ def advance(
             signal = prev["account"]["last_mark"]
             summary = dict(**prev["account"], next_signal=signal)
             if entry_profile:
-                summary["execution_model"] = execution_model
-                if (
-                    "decision_sha256" in prev
-                    and prev.get("execution_model", "daily_bar_v1") != execution_model
-                ):
+                summary["execution_model"] = model_on(now.date().isoformat())
+                if "decision_sha256" in prev and prev.get(
+                    "execution_model", "daily_bar_v1"
+                ) != model_on(prev["target"]):
                     return dict(
                         **summary, status="needs_review", issue="existing_execution_model_mismatch"
                     )
             if "broker_observations" in prev:
                 samples = prev["broker_observations"]
                 summary["last_broker_session"] = prev["target"]
+                summary["last_broker_model"] = prev.get("execution_model")
                 summary["broker_symbols_requested"] = len(samples)
                 summary["broker_symbols_observed"] = sum(
                     1 for ref in samples.values() if ref and "sample_id" in ref
@@ -410,6 +445,8 @@ def advance(
             folder = book / "sessions" / target
             decision_path = folder / "decision.json"
             summary["next_entry"] = target
+            if entry_profile:
+                summary["execution_model"] = model_on(target)
             if not decision_path.is_file():
                 try:
                     decision = prepare(
@@ -467,12 +504,28 @@ def advance(
                     bars,
                     prev,
                     bool(notice),
-                    broker=broker,
+                    broker=broker_on(target),
+                )
+            except BoardOrderReview as exc:
+                review = dict(
+                    target=target,
+                    execution_model=model_on(target),
+                    decision_sha256=signature(decision),
+                    orders=exc.orders,
+                )
+                review_path = folder / "board-review.json"
+                if not review_path.exists() or read(review_path).get("review") != review:
+                    write(review_path, dict(recorded_at=stamp().isoformat(), review=review))
+                return dict(
+                    **summary,
+                    status="needs_review",
+                    issue=str(exc),
+                    unresolved_board_orders=len(exc.orders),
                 )
             except ValueError as exc:
                 return dict(**summary, status="needs_review", issue=str(exc))
             if entry_profile:
-                result["execution_model"] = execution_model
+                result["execution_model"] = model_on(target)
             close = dict(
                 target=target,
                 previous_sha256=signature(prev),

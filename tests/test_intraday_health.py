@@ -106,18 +106,13 @@ def test_two_healthy_checks_skip_all_additional_checks_and_keep_records(tmp_path
     assert len(list((tmp_path / "data/intraday-health/runs/2026-11-24").glob("*.json"))) == 2
 
 
-def test_repair_of_one_broker_does_not_wait_for_other_login(tmp_path):
+def test_rakuten_recovery_keeps_retry_when_data_stays_missing(tmp_path):
     before, after = healthy(1), healthy(2)
     before["components"]["panel"].update(active=False, issues=["process_not_running"])
-    before["components"]["kabu_panel"].update(
-        state="prompt", issues=["operator_authentication_required"]
-    )
-    before["issues"] = ["panel:process_not_running", "kabu_panel:operator_authentication_required"]
     before["healthy"] = False
-    after["components"]["kabu_panel"].update(
-        state="prompt", issues=["operator_authentication_required"]
-    )
-    after["issues"] = ["kabu_panel:operator_authentication_required"]
+    before["issues"] = ["panel:process_not_running"]
+    after["components"]["panel"].update(issues=["market_data_stale"])
+    after["issues"] = ["panel:market_data_stale"]
     after["healthy"] = False
     starter = Mock()
     result = h.run(
@@ -187,15 +182,15 @@ def test_calendar_failure_records_retry_without_starting_apps(tmp_path):
 def test_manual_stop_and_unverified_lock_are_never_overridden():
     value = healthy()
     value["components"]["panel"].update(active=False, manual_stop=True)
-    value["components"]["kabu_panel"].update(active=False, issues=["inspection_unavailable"])
+    value["components"]["gui"].update(active=False, issues=["inspection_unavailable"])
     starter = Mock()
     assert h.recovery_actions(value, starter) == []
     starter.assert_not_called()
 
 
-def test_failed_recovery_does_not_block_independent_broker():
+def test_failed_desktop_recovery_does_not_block_rakuten():
     value = healthy()
-    for name in ("panel", "kabu_panel"):
+    for name in ("gui", "panel"):
         value["components"][name].update(active=False)
     starter = Mock(side_effect=[OSError("private"), None])
     result = h.recovery_actions(value, starter)
@@ -215,27 +210,6 @@ def test_lunch_quote_age_and_future_old_date_validation():
     assert h.trading_age("2026-11-24T11:29:00+09:00", at("2026-11-24T12:31:00+09:00")) == 120
     assert h.trading_age("2026-11-23T15:00:00+09:00", at()) == float("inf")
     assert h.trading_age("2026-11-24T09:31:00+09:00", at()) == float("inf")
-
-
-def test_recent_board_without_any_trade_is_not_an_outage(tmp_path):
-    from trading_system.kabu_study import tables
-
-    folder = tmp_path / "data/mufg-panel"
-    folder.mkdir(parents=True)
-    with closing(sqlite3.connect(folder / "research.sqlite")) as db:
-        tables(db)
-        for code in range(1000, 1031):
-            raw = gzip.compress(
-                json.dumps({"BidTime": at().isoformat(), "CurrentPrice": None}).encode()
-            )
-            db.execute(
-                "INSERT INTO samples(known_at,quality,raw_board_gzip,symbol,operation) "
-                "VALUES(?,?,?,?,?)",
-                (at().isoformat(), "observed_book", raw, str(code), "board"),
-            )
-        db.commit()
-    result = h.data_health(tmp_path, "kabu_panel", at() + timedelta(seconds=15))
-    assert result["issues"] == [] and result["recent_symbols"] == 31
 
 
 def test_rss_missing_untraded_symbol_and_temporary_partial_issue_are_not_full_outage(tmp_path):
@@ -277,23 +251,22 @@ def test_corrupt_signal_is_ignored(tmp_path):
     assert not control.restart_requested(tmp_path, 1, at())
 
 
-def test_stale_collector_requests_cooperative_worker_but_login_wait_does_not():
+def test_stale_rakuten_collector_requests_cooperative_worker():
     value = healthy()
     value["components"]["panel"].update(issues=["saved_observations_stale"])
-    value["components"]["kabu_panel"].update(state="prompt", issues=["market_data_stale"])
     starter = Mock()
     h.recovery_actions(value, starter)
     starter.assert_called_once_with("panel")
 
 
 def test_worker_never_overrides_manual_stop(tmp_path, monkeypatch):
-    folder = tmp_path / "data/mufg-panel"
+    folder = tmp_path / "data/rss-panel"
     folder.mkdir(parents=True)
     (folder / "STOP").write_text("operator")
     monkeypatch.setattr(h, "calendar_state", lambda *_: True)
     ensure = Mock()
     monkeypatch.setattr(worker.launcher, "ensure_broker_app", ensure)
-    assert worker.run(tmp_path, "kabu_panel", clock=at) == "manual_stop"
+    assert worker.run(tmp_path, "panel", clock=at) == "manual_stop"
     assert (folder / "STOP").read_text() == "operator"
     ensure.assert_not_called()
 
@@ -317,8 +290,8 @@ def test_worker_waits_for_locked_collector_without_forced_termination(tmp_path, 
 def test_worker_error_log_never_persists_exception_secret(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "PROJECT", tmp_path)
     monkeypatch.setattr(worker, "run", Mock(side_effect=RuntimeError("SECRET-password")))
-    assert worker.main(["--broker", "kabu_panel"]) == 2
-    report = (tmp_path / "data/intraday-health/workers/kabu_panel/latest.json").read_text("utf-8")
+    assert worker.main(["--broker", "panel"]) == 2
+    report = (tmp_path / "data/intraday-health/workers/panel/latest.json").read_text("utf-8")
     assert "RuntimeError" in report and "SECRET" not in report
 
 
@@ -360,77 +333,88 @@ def test_rakuten_saves_current_frame_before_cooperative_restart(tmp_path, monkey
     assert not (root / "STOP").exists()
 
 
-def test_kabu_saves_current_board_before_cooperative_restart(tmp_path):
-    from test_research_panel import CODES, T
+def test_stopped_worker_starts_rakuten_with_migrated_settings(tmp_path, monkeypatch):
+    from trading_system.research import paired_start
 
-    from trading_system import kabu_study
-
-    panel, root = tmp_path / "data/rss-panel", tmp_path / "data/mufg-panel"
-    h.save(panel / "panel.json", {"version": 1, "symbols": CODES})
-
-    class Client:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def read(self, code):
-            control.request_restart(root, T)
-            record = {
-                "operation": "board",
-                "http_status": 200,
-                "code": code,
-                "outcome": "ok",
-                "reason": None,
-                "read_started_at": T.isoformat(),
-                "read_completed_at": T.isoformat(),
-                "retryable": False,
-            }
-            board = {
-                "Symbol": code,
-                "Exchange": 1,
-                "Buy1": {"Price": 99, "Qty": 1},
-                "Sell1": {"Price": 100, "Qty": 1},
-            }
-            return record, json.dumps(board).encode()
-
-        def close(self):
-            pass
-
-    kabu_study.run(
-        tmp_path,
-        int((T - timedelta(minutes=1)).timestamp() * 1e9),
-        "none",
-        clock=lambda: T,
-        sleep=lambda _: None,
-        listener_ready=lambda: True,
-        prompt=lambda *args, **kwargs: "test-only",
-        client_factory=Client,
-    )
-    assert h.read_json(root / "status.json")["reason"] == "health_restart"
-    with closing(sqlite3.connect(root / "research.sqlite")) as db:
-        assert db.execute("SELECT count(*) FROM samples").fetchone() == (1,)
-    assert not (root / "STOP").exists()
-
-
-@pytest.mark.parametrize("broker", ["panel", "kabu_panel"])
-def test_stopped_worker_starts_only_its_own_collector(tmp_path, monkeypatch, broker):
-    from trading_system import kabu_study
-    from trading_system.research import paired_start, shared_market
-
+    old = {
+        "brokers": ["mufg_esmart"],
+        "rakuten_app": "C:/Custom/Rakuten.exe",
+        "mufg_app": "C:/Old/KabuS.exe",
+    }
+    h.save(tmp_path / "data/desktop-launcher/settings.json", old)
     monkeypatch.setattr(h, "calendar_state", lambda *_: True)
     monkeypatch.setattr(worker.launcher, "lock_active", lambda _: False)
-    ensure = Mock()
+    ensure, rss = Mock(), Mock()
     monkeypatch.setattr(worker.launcher, "ensure_broker_app", ensure)
-    rss, kabu, finish = Mock(), Mock(), Mock()
     monkeypatch.setattr(paired_start, "main", rss)
-    monkeypatch.setattr(kabu_study, "run", kabu)
-    monkeypatch.setattr(shared_market, "after_stop", finish)
-    assert worker.run(tmp_path, broker, clock=at) == "collector_completed"
-    ensure.assert_called_once()
-    if broker == "panel":
-        rss.assert_called_once()
-        kabu.assert_not_called()
-        finish.assert_not_called()
-    else:
-        rss.assert_not_called()
-        assert kabu.call_args.args[0] == tmp_path
-        finish.assert_called_once_with(tmp_path, at().date(), "mufg_esmart")
+    assert worker.run(tmp_path, "panel", clock=at) == "collector_completed"
+    assert ensure.call_args.args[1] == "rakuten"
+    assert str(ensure.call_args.args[2]).replace("\\", "/") == old["rakuten_app"]
+    rss.assert_called_once()
+
+
+def test_retired_broker_has_no_health_inspection_or_restart(tmp_path):
+    old = tmp_path / "data/mufg-panel"
+    old.mkdir(parents=True)
+    (old / "status.json").write_text('{"state":"waiting_for_station"}')
+    inspected = []
+    snap = h.snapshot(tmp_path, at(), active=lambda p: inspected.append(p) or False)
+    assert set(snap["components"]) == {"gui", "panel"}
+    assert old not in inspected
+    with pytest.raises(ValueError, match="unknown_health_worker"):
+        worker.run(tmp_path, "kabu_panel", clock=at)
+    with pytest.raises(ValueError):
+        h.start_task("kabu_panel")
+    starter = Mock()
+    h.recovery_actions({"components": {"kabu_panel": {"active": False}}}, starter)
+    starter.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "state,count,expected",
+    [
+        ("unavailable", 0, "rakuten_board_unavailable"),
+        ("invalid_snapshot", 0, "rakuten_board_unavailable"),
+        ("read", 0, "rakuten_board_samples_incomplete"),
+    ],
+)
+def test_board_failure_is_independent_of_healthy_research_charts(
+    tmp_path, monkeypatch, state, count, expected
+):
+    h.save(
+        tmp_path / "data/rss-panel/status.json",
+        dict(
+            state="read",
+            rakuten_board_state=state,
+            rakuten_board_targets=5,
+            rakuten_board_samples=count,
+        ),
+    )
+    monkeypatch.setattr(h, "data_health", lambda *args, **kwargs: {"latest_id": 123, "issues": []})
+    result = h.snapshot(tmp_path, at(), active=lambda _: True)
+    assert not result["healthy"]
+    assert "panel:" + expected in result["issues"]
+    assert result["components"]["panel"]["data"]["issues"] == []
+
+
+@pytest.mark.parametrize("seconds,stale", [(30, False), (181, True), (-30, True)])
+def test_board_health_reports_actual_receipt_timestamp(tmp_path, seconds, stale):
+    from trading_system.research_panel import initialize
+
+    folder = tmp_path / "data/rss-panel"
+    folder.mkdir(parents=True)
+    when = (at() - timedelta(seconds=seconds)).isoformat()
+    with closing(sqlite3.connect(folder / "research.sqlite")) as db:
+        initialize(db)
+        db.execute(
+            "INSERT INTO rakuten_board_samples(symbol,known_at,fields_json) VALUES(?,?,?)",
+            ("7203", when, "{}"),
+        )
+        db.commit()
+    result = h.board_health(
+        tmp_path,
+        dict(rakuten_board_state="read", rakuten_board_targets=1, rakuten_board_samples=1),
+        at(),
+    )
+    assert result["latest_received_at"] == when
+    assert ("rakuten_board_receipts_stale" in result["issues"]) == stale

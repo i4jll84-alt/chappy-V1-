@@ -1,4 +1,4 @@
-param([switch]$Preview, [switch]$KabuOnly)
+param([switch]$Preview)
 $ErrorActionPreference = 'Stop'
 $healthProject = Split-Path -Parent $PSScriptRoot
 $healthPython = Join-Path $healthProject '.venv\Scripts\pythonw.exe'
@@ -16,12 +16,10 @@ $healthTriggers = @(
 $healthSpecs = @(
     @{Name='JPX-IntradayHealth';Arguments='-B -X utf8 -m trading_system.intraday_health';Main=$true},
     @{Name='JPX-IntradayHealth-Desktop';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker gui';Main=$false},
-    @{Name='JPX-IntradayHealth-Rakuten';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker panel';Main=$false},
-    @{Name='JPX-IntradayHealth-Kabucom';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker kabu_panel';Main=$false}
+    @{Name='JPX-IntradayHealth-Rakuten';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker panel';Main=$false}
 )
 $healthTasks = @()
 foreach ($healthSpec in $healthSpecs) {
-    if ($KabuOnly -and $healthSpec.Name -ne 'JPX-IntradayHealth-Kabucom') { continue }
     $healthAction = New-ScheduledTaskAction -Execute $healthPython -Argument $healthSpec.Arguments -WorkingDirectory $healthProject
     $healthLimit = if ($healthSpec.Main) { New-TimeSpan -Minutes 5 } else { [TimeSpan]::Zero }
     $healthSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit $healthLimit -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -51,13 +49,6 @@ if ($Preview) {
         }
     } | ConvertTo-Json -Depth 6
     exit 0
-}
-# The operator now starts C500 capture with the desktop button.
-$legacyCapture = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq 'JPX-C500-KabuCapture'
-if ($legacyCapture -and $legacyCapture.Actions.Execute -eq $healthPython -and
-    $legacyCapture.Actions.WorkingDirectory -eq $healthProject -and
-    $legacyCapture.Actions.Arguments -eq '-B -X utf8 -m trading_system.intraday_health_worker --broker kabu_panel') {
-    $legacyCapture | Disable-ScheduledTask | Select-Object TaskName,State
 }
 foreach ($healthEntry in $healthTasks) {
     Register-ScheduledTask -TaskName $healthEntry.Name -TaskPath '\' -InputObject $healthEntry.Task -Force | Select-Object TaskName,State

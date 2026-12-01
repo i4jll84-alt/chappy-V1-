@@ -7,12 +7,13 @@ from typing import Literal
 from pydantic import Field, StrictBool, field_validator, model_validator
 
 from trading_system.brokers.base import Unavailable
-from trading_system.brokers.models import Account, Broker, ContractInput, PaperMarket
+from trading_system.brokers.models import Account, ContractInput, PaperMarket
 from trading_system.brokers.paper.adapter import Adapter as PaperAdapter
 from trading_system.execution.models import MockConfig
 from trading_system.execution.store import digest
 
-BROKERS = ("rakuten", "tachibana", "mufg_esmart")
+BROKERS = ("rakuten", "tachibana")
+SelectableBroker = Literal["rakuten", "tachibana"]
 
 
 class BrokerSetting(ContractInput):
@@ -22,7 +23,7 @@ class BrokerSetting(ContractInput):
 
 class Trading(ContractInput):
     mode: Literal["paper"] = "paper"
-    broker: Broker = "rakuten"
+    broker: SelectableBroker = "rakuten"
     live_trading_enabled: StrictBool = False
 
     @field_validator("live_trading_enabled")
@@ -35,14 +36,14 @@ class Trading(ContractInput):
 
 class Config(ContractInput):
     trading: Trading = Field(default_factory=Trading)
-    brokers: dict[Broker, BrokerSetting] = Field(
+    brokers: dict[SelectableBroker, BrokerSetting] = Field(
         default_factory=lambda: {b: BrokerSetting(enabled=b == "rakuten") for b in BROKERS}
     )
 
     @model_validator(mode="after")
     def all_brokers(self):
         if set(self.brokers) != set(BROKERS):
-            raise ValueError("configure_exactly_three_brokers")
+            raise ValueError("configure_exactly_active_brokers")
         if not self.brokers[self.trading.broker].enabled:
             raise ValueError("selected_broker_disabled")
         return self
@@ -64,21 +65,21 @@ def load_config(path: Path):
 
 
 def vendor_adapter(account, *, enabled=False, market_data_client=None):
-    # Lazy imports keep platform-specific implementations outside the common core.
-    if market_data_client is not None and account.broker != "mufg_esmart":
+    # Historical account identities remain readable; retired providers are never selected.
+    if account.broker not in BROKERS:
+        raise Unavailable("broker", "retired")
+    if market_data_client is not None:
         raise Unavailable("market_data", "not_implemented")
     if account.broker == "rakuten":
         from trading_system.brokers.rakuten.adapter import Adapter
-    elif account.broker == "tachibana":
-        from trading_system.brokers.tachibana.adapter import Adapter
     else:
-        from trading_system.brokers.mufg_esmart.adapter import Adapter
-    if market_data_client is not None:
-        return Adapter(account, enabled=enabled, market_data_client=market_data_client)
+        from trading_system.brokers.tachibana.adapter import Adapter
     return Adapter(account, enabled=enabled)
 
 
 def build_paper(root, account, fixture):
+    if account.broker not in BROKERS:
+        raise Unavailable("broker", "retired")
     return PaperAdapter(
         root / "accounts" / digest(account.model_dump(mode="json")),
         account,

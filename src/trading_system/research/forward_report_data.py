@@ -332,6 +332,10 @@ def _v21_account(reader, plan, asof, required):
         _verify_decision(
             decision, day, allow_no_buy_late=not close["modeled_executions"], now=reader.now
         )
+        if cutover := plan.get("rakuten_from"):
+            expected_model = plan["execution_model"] if day >= cutover else "mufg_esmart_board_v1"
+            if close.get("execution_model") != expected_model:
+                raise ReportInputError("board source disagrees with session date")
         _stop(reader, path, close)
         trades.extend(close["trades"])
         fees.extend(close["fees"])
@@ -825,6 +829,14 @@ def build_report_packet(project, asof, *, now=None):
     for key in ids:
         plan = active[key]
         row = dict(registry=deepcopy(plan), **deepcopy(plan), status="unavailable", issues=[])
+        if cutover := plan.get("rakuten_from"):
+            source = "三菱UFJ板" if asof < cutover else "楽天RSS板"
+            row["name"] = source + ("・10%損切り" if plan.get("hard_stop_loss_pct") else "")
+            if asof >= cutover:
+                row["board_source_note"] = (
+                    f"{cutover}寄付から楽天RSS、それ以前は三菱UFJ。楽天の特別気配表示を除外。"
+                    "連続約定気配（K）は識別できず、模擬約定に含まれる可能性があります。"
+                )
         packet["plans"][key] = row
         try:
             if plan["start"] not in days:
@@ -928,6 +940,25 @@ def build_report_packet(project, asof, *, now=None):
             duckdb.Error,
         ) as error:
             row["issues"].append(f"{type(error).__name__}: {error}")
+            folder = reader.project / "data/plan-forward/accounts" / key / "sessions" / asof
+            review_path = folder / "board-review.json"
+            if (
+                plan.get("rakuten_from")
+                and not (folder / "close.json").exists()
+                and review_path.exists()
+            ):
+                try:
+                    review = reader.read(review_path)["review"]
+                    decision = reader.read(folder / "decision.json")
+                    if review["target"] == asof and review["decision_sha256"] == logical_hash(
+                        decision
+                    ):
+                        row["unresolved_board_orders"] = review["orders"]
+                        row["issues"].append(
+                            f"楽天板で約定判定を保留した指示 {len(review['orders'])}件"
+                        )
+                except (OSError, KeyError, TypeError, ValueError):
+                    row["issues"].append("板判定の保留記録を確認できません。")
     packet["status"] = (
         "complete"
         if all(p["status"] == "complete" for p in packet["plans"].values())

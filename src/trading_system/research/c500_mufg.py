@@ -18,32 +18,6 @@ MODEL = "mufg_esmart_board_v1"
 MAX_AGE = timedelta(seconds=60)
 
 
-def board_accounts(project):
-    registry = project / "config/forward-plans.json"
-    if not registry.is_file():
-        return [ACCOUNT_ID]
-    return [
-        p["id"]
-        for p in json.loads(registry.read_bytes())["plans"]
-        if p.get("adapter") == "plan_c500"
-        and p["stage"] == "active"
-        and p.get("execution_model", MODEL if p["id"] == ACCOUNT_ID else "daily_bar_v1") == MODEL
-    ]
-
-
-def enabled(project):
-    return (project / "config/forward-plans.json").is_file() and bool(board_accounts(project))
-
-
-def start_receipt(project, moment):
-    day = moment.astimezone(JST).date().isoformat()
-    return project / "data/mufg-panel/program-start" / (day + ".json")
-
-
-def awaiting_program_start(project, moment):
-    return enabled(project) and not start_receipt(project, moment).is_file()
-
-
 def watch_codes(decision):
     codes = dict.fromkeys(
         [p["code5"] for p in decision["native"]["positions"]]
@@ -53,29 +27,6 @@ def watch_codes(decision):
     if any(not re.fullmatch(r"[0-9][0-9A-Z]{3}0", c) for c in codes):
         raise ValueError("c500_invalid_board_symbol")
     return [c[:4] for c in codes]
-
-
-def capture_list(project, day, base):
-    accounts = board_accounts(project)
-    wanted = []
-    frozen = 0
-    for key in accounts:
-        path = project / "data/plan-forward/accounts" / key / "sessions" / day / "decision.json"
-        if not path.is_file():
-            continue
-        decision = json.loads(path.read_bytes())
-        if decision["target"] != day or decision["strategy"] != "c500-topix25-sector3-v1":
-            raise ValueError("c500_capture_decision_mismatch")
-        frozen += 1
-        wanted.extend(watch_codes(decision))
-    wanted = list(dict.fromkeys(wanted))
-    # Keep all existing research instruments. Explicitly record any capacity shortfall.
-    allowed = list(dict.fromkeys([*base, *wanted]))[:50]
-    return (
-        allowed,
-        [s for s in wanted if s not in allowed],
-        bool(accounts) and frozen == len(accounts),
-    )
 
 
 def timestamp(value):
@@ -162,15 +113,17 @@ def displayed(board, at):
     return levels if levels[0][0] <= levels[1][0] else None
 
 
-def coverage(project, decision):
+def coverage(project, decision, *, snapshot_source=None, displayed_source=None):
+    source = snapshot_source or snapshots
+    book = displayed_source or displayed
     result = {}
     day = decision["target"]
     for symbol in watch_codes(decision):
         result[symbol] = None
         try:
-            for at, board, ref in snapshots(project, day, symbol + "0"):
+            for at, board, ref in source(project, day, symbol + "0"):
                 trade = receipt(board, "CurrentPrice", at, day)
-                if trade and at - trade[0] <= MAX_AGE and displayed(board, at):
+                if trade and at - trade[0] <= MAX_AGE and book(board, at):
                     result[symbol] = ref
                     break
         except ValueError:
@@ -178,8 +131,22 @@ def coverage(project, decision):
     return result
 
 
-def order(project, day, row, daily, atr, multiple, *, hard_stop_loss_pct=None):
+def order(
+    project,
+    day,
+    row,
+    daily,
+    atr,
+    multiple,
+    *,
+    hard_stop_loss_pct=None,
+    snapshot_source=None,
+    displayed_source=None,
+    error_prefix="c500_mufg",
+):
     """Use the first observed book at the open/stop event. A missing usable book is a review."""
+    source = snapshot_source or snapshots
+    book = displayed_source or displayed
     code, label, qty = row["コード5桁"], row["区分"], int(row["株数"])
     buy = label.startswith("買い#")
     exit_at_open = label == "売り(成行・寄付)"
@@ -188,13 +155,13 @@ def order(project, day, row, daily, atr, multiple, *, hard_stop_loss_pct=None):
     bought_at = None
     notes = []
     last_open_ref = None
-    for at, board, ref in snapshots(project, day, code):
+    for at, board, ref in source(project, day, code):
         opening = receipt(board, "OpeningPrice", at, day)
         if not opening:
             continue
         last_open_ref = ref
         if not positive(daily.get("O")) or not math.isclose(opening[1], daily["O"]):
-            raise ValueError(f"c500_mufg_open_disagreement:{code}")
+            raise ValueError(f"{error_prefix}_open_disagreement:{code}")
         if (buy or exit_at_open) and bought_at is None:
             event, px = opening
             if buy and px > threshold:
@@ -215,14 +182,13 @@ def order(project, day, row, daily, atr, multiple, *, hard_stop_loss_pct=None):
                 continue
             event, px = min(hits)
             action = "SELL"
-        levels = displayed(board, at)
         if (
             at - event > MAX_AGE
             or not same_trading_period(event, at)
             or at.time() >= time(15, 25)
-            or not levels
+            or not (levels := book(board, at))
         ):
-            raise ValueError(f"c500_mufg_event_book_unavailable:{code}:{action}")
+            raise ValueError(f"{error_prefix}_event_book_unavailable:{code}:{action}")
         bid, ask = levels
         proof = dict(**ref, event_at=event.isoformat(), trade_price=px, bid=bid, ask=ask)
         if action == "BUY":
@@ -238,14 +204,14 @@ def order(project, day, row, daily, atr, multiple, *, hard_stop_loss_pct=None):
             threshold = stop_levels(paid, paid - multiple * atr, hard_stop_loss_pct)["stop_price"]
         else:
             if bid[1] < qty:
-                raise ValueError(f"c500_mufg_exit_depth_insufficient:{code}")
+                raise ValueError(f"{error_prefix}_exit_depth_insufficient:{code}")
             paid = min(bid[0], round(px * 0.999, 4))
             filled.append((action, paid, qty, at.strftime("%H:%M:%S.%f"), ""))
             return filled, [*notes, dict(**proof, outcome="sell", shares=qty)]
     if (buy and bought_at is None) or exit_at_open:
-        raise ValueError(f"c500_mufg_open_missing:{code}")
+        raise ValueError(f"{error_prefix}_open_missing:{code}")
     # A complete independent daily low can rule out a stop, never supply a fill price.
     if last_open_ref is None or not positive(daily.get("L")) or daily["L"] <= threshold:
-        raise ValueError(f"c500_mufg_stop_unresolved:{code}")
+        raise ValueError(f"{error_prefix}_stop_unresolved:{code}")
     notes.append(dict(**last_open_ref, outcome="stop_not_reached", daily_low=daily["L"]))
     return filled, notes

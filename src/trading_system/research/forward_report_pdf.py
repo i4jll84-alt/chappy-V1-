@@ -535,9 +535,7 @@ def overview(packet: dict, period: str) -> list:
             [
                 p(
                     plan.get("display_name")
-                    or {"C500": "C500（日足）", "C500M": "C500M（三菱UFJ板）"}.get(
-                        key, f"プラン{key}"
-                    )
+                    or {"C500": "C500（日足）", "C500M": "C500M（受信板）"}.get(key, f"プラン{key}")
                 ),
                 p(money(equity), "right"),
                 signed_cell(realized, lambda x: money(x, True)),
@@ -855,6 +853,8 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         ),
         Spacer(1, 8),
     ]
+    if plan.get("board_source_note"):
+        story.append(p(plan["board_source_note"], "small"))
     story += metric_panel(plan, period)
     story += [Spacer(1, 9), chart, Spacer(1, 7)]
     status = plan.get("status")

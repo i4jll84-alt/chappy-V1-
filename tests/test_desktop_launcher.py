@@ -56,7 +56,7 @@ def test_research_result_is_specific_fresh_and_never_claims_running(tmp_path):
 def test_dated_capture_checks_session_before_vendor_workbook_and_login(
     tmp_path, monkeypatch, flag, hour
 ):
-    from trading_system import kabu_study, research_panel
+    from trading_system import research_panel
     from trading_system.research import daytrade_universe as universe
 
     now = datetime.fromisoformat(f"2026-11-23T{hour:02}:14:00+09:00")
@@ -71,12 +71,8 @@ def test_dated_capture_checks_session_before_vendor_workbook_and_login(
         launcher.prepare_research_app(tmp_path, source, Path("vendor.exe"), requested)
         root = launcher.collector_root(tmp_path, broker)
         options = dict(one_pass=hour >= 16, clock=lambda: now)
-        if broker == "panel":
-            start, project = research_panel.run, root
-            options["opener"] = Mock(side_effect=AssertionError("unexpected Excel launch"))
-        else:
-            start, project = kabu_study.run, tmp_path
-            options["listener_ready"] = Mock(side_effect=AssertionError("unexpected API call"))
+        start, project = research_panel.run, root
+        options["opener"] = Mock(side_effect=AssertionError("unexpected Excel launch"))
 
         if flag in {"1", "2"}:
             vendor.assert_called_with(tmp_path, source, Path("vendor.exe"))
@@ -104,7 +100,6 @@ def settings():
     return {
         "brokers": ["rakuten"],
         "rakuten_app": "C:/Apps/楽天.lnk",
-        "mufg_app": "C:/Apps/kabu.exe",
     }
 
 
@@ -139,7 +134,6 @@ def test_app_paths_are_not_arbitrary_commands(path):
         ("rakuten_app", "MarketSpeed2.exe", True),
         ("rakuten_app", "MarketSpeed2.EXE", True),
         ("rakuten_app", "MarketSpeed2.lnk", False),
-        ("mufg_app", "KabuS.exe", False),
     ],
 )
 def test_vendor_launch_uses_rakuten_exe_directory_only(
@@ -160,16 +154,13 @@ def test_vendor_launch_uses_rakuten_exe_directory_only(
     assert Path.cwd() == tmp_path
 
 
-def test_commands_use_existing_bounded_collectors_and_fixed_local_roots(tmp_path):
+def test_commands_only_allow_rakuten_bounded_collector(tmp_path):
     rss = launcher.launch_command(tmp_path, "rakuten")
-    mufg = launcher.launch_command(tmp_path, "mufg_esmart")
     assert rss[-2:] == ["-Action", "Start"]
     assert str(tmp_path / "scripts/start_rss_continuous.ps1") in rss
-    assert "trading_system.brokers.mufg_esmart.capture" in mufg
-    assert "--prompt" in mufg and "--verify-reconnect" not in mufg
-    assert mufg[-1] == str(tmp_path / "data/mufg-continuous")
-    with pytest.raises(ValueError):
-        launcher.launch_command(tmp_path, "other")
+    for retired in ("mufg_esmart", "kabu_panel", "other"):
+        with pytest.raises(ValueError):
+            launcher.launch_command(tmp_path, retired)
 
 
 def test_stop_is_cooperative_and_existing_data_is_retained(tmp_path):
@@ -183,27 +174,12 @@ def test_stop_is_cooperative_and_existing_data_is_retained(tmp_path):
     assert not launcher.collector_active(tmp_path, "rakuten")
 
 
-def test_mufg_lock_prevents_resume_and_stop_is_preserved(tmp_path):
-    root = launcher.collector_root(tmp_path, "mufg_esmart")
-    root.mkdir(parents=True)
-    (root / "STOP").write_text("original stop")
-    with single_writer(root):
-        assert launcher.collector_active(tmp_path, "mufg_esmart")
-        with pytest.raises(ValueError):
-            launcher.archive_mufg_stop(tmp_path)
-        assert (root / "STOP").read_text() == "original stop"
-    assert not launcher.collector_active(tmp_path, "mufg_esmart")
-    launcher.archive_mufg_stop(tmp_path)
-    assert not (root / "STOP").exists()
-    assert [p.read_text() for p in (root / "stop-history").iterdir()] == ["original stop"]
-
-
 @pytest.mark.parametrize(
     "mode,expected",
     [
         ("rakuten", {"panel": "research_panel"}),
-        ("mufg_esmart", {"kabu_panel": "kabu_study"}),
-        ("both", {"panel": "research_panel", "kabu_panel": "kabu_study"}),
+        ("mufg_esmart", {"panel": "research_panel"}),
+        ("both", {"panel": "research_panel"}),
     ],
 )
 @pytest.mark.parametrize("hour,once", [(9, False), (20, True)])
@@ -248,31 +224,22 @@ def research_view(tmp_path, mode):
     return view
 
 
-@pytest.mark.parametrize(
-    "state", ["rakuten_already_running", "kabu_check_running", "rakuten_spawn_failed"]
-)
-def test_both_research_reports_each_selected_result(tmp_path, monkeypatch, state):
-    when = datetime.fromisoformat("2026-11-04T09:30:00+09:00")
+@pytest.mark.parametrize("state", ["already_running", "spawn_failed"])
+def test_rakuten_research_reports_failure_and_avoids_duplicate_start(tmp_path, monkeypatch, state):
+    when = datetime.fromisoformat("2026-12-02T07:30:00+09:00")
     monkeypatch.setattr(launcher, "time_ns", lambda: int(when.timestamp() * 1e9))
     view = research_view(tmp_path, "both")
-    if state == "rakuten_already_running":
+    if state == "already_running":
         view.children["panel"] = Mock()
         view.children["panel"].poll.return_value = None
-    if state == "kabu_check_running":
-        view.children["mufg_esmart"] = Mock()
-        view.children["mufg_esmart"].poll.return_value = None
-    spawn = Mock()
-    if state == "rakuten_spawn_failed":
-        spawn.side_effect = [OSError("fixture"), Mock()]
+    spawn = Mock(side_effect=OSError("fixture"))
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
     view.start_research()
-    message = " ".join(view.start_notes.values())
-    if state == "rakuten_spawn_failed":
-        assert set(view.children) == {"kabu_panel"} and "起動できません" in message
-    elif state == "kabu_check_running":
-        assert set(view.children) == {"panel", "mufg_esmart"} and "接続確認中" in message
+    if state == "spawn_failed":
+        assert view.children == {} and "起動できません" in view.start_notes["panel"]
     else:
-        assert set(view.children) == {"panel", "kabu_panel"} and spawn.call_count == 1
+        assert set(view.children) == {"panel"}
+        spawn.assert_not_called()
 
 
 def test_launcher_buttons_use_selection_for_research_and_connection(tmp_path, monkeypatch):
@@ -295,7 +262,6 @@ def test_launcher_buttons_use_selection_for_research_and_connection(tmp_path, mo
         app_row = buttons["MARKET SPEED II"].master.pack_slaves()
         assert [b.cget("text") for b in app_row] == [
             "MARKET SPEED II",
-            "kabuステーション",
             "楽天用Excelを開く",
         ]
         assert all(str(b.pack_info()["side"]) == "left" for b in app_row)
@@ -308,9 +274,12 @@ def test_launcher_buttons_use_selection_for_research_and_connection(tmp_path, mo
         check.assert_not_called()
         study.assert_not_called()
         assert "プログラム起動" not in buttons
-        next(
-            w for w in widgets if isinstance(w, ttk.Radiobutton) and w.cget("text") == "両方"
-        ).invoke()
+        assert not any(isinstance(w, ttk.Radiobutton) for w in widgets)
+        assert not any(
+            "kabu" in str(w.cget("text")) or "カブコム" in str(w.cget("text"))
+            for w in widgets
+            if isinstance(w, (ttk.Button, ttk.Label))
+        )
         assert view.selected() == list(launcher.BROKERS)
         buttons["プログラム開始"].invoke()
         study.assert_called_once()
@@ -491,36 +460,6 @@ def test_daily_button_calls_same_collector_with_project_settings(tmp_path, monke
     assert received_day == day and settings.data_root == tmp_path / "local-jquants"
 
 
-def test_kabu_research_lock_is_not_shown_as_a_running_connection_check(tmp_path):
-    view = research_view(tmp_path, "both")
-    view.window = Mock()
-    view.status = {b: Mock() for b in launcher.CAPTURES}
-    view.busy = lambda broker: broker in ("kabu_panel", "mufg_esmart")
-    view.refresh_daily_save = Mock()
-    view.refresh()
-    assert "停止中" in view.status["mufg_esmart"].set.call_args.args[0]
-    assert "起動中" in view.status["kabu_panel"].set.call_args.args[0]
-
-
-def test_kabu_station_wait_has_separate_status_from_password_prompt(tmp_path):
-    view = research_view(tmp_path, "both")
-    view.window = Mock()
-    view.status = {b: Mock() for b in launcher.CAPTURES}
-    view.busy = lambda broker: broker == "kabu_panel"
-    view.refresh_daily_save = Mock()
-    folder = launcher.collector_root(tmp_path, "kabu_panel")
-    folder.mkdir(parents=True)
-    for state, message in [
-        ("waiting_for_station", "API待ち"),
-        ("prompt", "APIパスワード"),
-    ]:
-        (folder / "status.json").write_text(
-            json.dumps({"state": state, "updated_at": datetime.now(UTC).isoformat()})
-        )
-        view.refresh()
-        assert message in view.status["kabu_panel"].set.call_args.args[0]
-
-
 def test_refresh_reports_only_current_rakuten_recovery(tmp_path):
     root = launcher.collector_root(tmp_path, "rakuten")
     root.mkdir(parents=True)
@@ -558,7 +497,7 @@ def test_refresh_reports_only_current_rakuten_recovery(tmp_path):
     assert "保存完了を待っています" in view.status["rakuten"].set.call_args.args[0]
 
 
-def test_both_selection_does_not_partially_launch_when_one_is_busy(tmp_path, monkeypatch):
+def test_busy_rakuten_connection_does_not_launch_duplicate(tmp_path, monkeypatch):
     import tkinter.messagebox
 
     monkeypatch.setattr(tkinter.messagebox, "showinfo", Mock())
@@ -566,7 +505,7 @@ def test_both_selection_does_not_partially_launch_when_one_is_busy(tmp_path, mon
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
     view = SimpleNamespace(
         selected=lambda: list(launcher.BROKERS),
-        busy=lambda broker: broker == "mufg_esmart",
+        busy=lambda broker: broker == "rakuten",
         project=tmp_path,
     )
     launcher.Launcher.start(view)
@@ -583,9 +522,7 @@ def test_new_template_preserves_strict_three_cell_contract():
     assert all("excel_error" in issue or "missing_cache" in issue for issue in result["issues"])
 
 
-@pytest.mark.parametrize(
-    "failed", [(), ("rakuten",), ("mufg_esmart",), ("panel",), launcher.CAPTURES]
-)
+@pytest.mark.parametrize("failed", [(), ("rakuten",), ("panel",), launcher.CAPTURES])
 def test_stop_all_attempts_each_broker_on_independent_write_errors(tmp_path, monkeypatch, failed):
     calls = []
 
@@ -617,30 +554,63 @@ def test_stop_all_attempts_each_broker_on_independent_write_errors(tmp_path, mon
         view.message.set.assert_called_once()
 
 
-def test_program_start_at_0730_arms_only_today_and_starts_board_once(tmp_path, monkeypatch):
-    from trading_system import intraday_health_worker as worker
-    from trading_system.research import c500_mufg
-
-    when = datetime.fromisoformat("2026-11-30T07:30:00+09:00")
-    later = when.replace(hour=10)
+def test_program_start_ignores_retired_board_source_in_old_registry(tmp_path, monkeypatch):
+    when = datetime.fromisoformat("2026-12-02T07:30:00+09:00")
     (tmp_path / "config").mkdir()
     (tmp_path / "config/forward-plans.json").write_text(
         json.dumps({"plans": [{"id": "C500M", "stage": "active", "adapter": "plan_c500"}]})
     )
     monkeypatch.setattr(launcher, "time_ns", lambda: int(when.timestamp() * 1e9))
-    monkeypatch.setattr(worker.health, "calendar_state", lambda *args: True)
-    assert worker.run(tmp_path, "kabu_panel", clock=lambda: later) == "awaiting_program_start"
     spawn = Mock()
     spawn.return_value.poll.return_value = None
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
-    view = research_view(tmp_path, "rakuten")
+    view = research_view(tmp_path, "mufg_esmart")
+    view.settings = {**settings(), "brokers": ["mufg_esmart"], "mufg_app": "C:/Old/KabuS.exe"}
     view.start_research()
-    assert set(view.children) == {"panel", "kabu_panel"}
-    assert json.loads(view.settings_path.read_bytes())["brokers"] == ["rakuten"]
-    args = spawn.call_args_list[-1].args[0]
-    assert "trading_system.kabu_study" in args and "--snapshot-now" not in args
-    assert args[args.index("--requested") + 1] == str(launcher.time_ns())
-    assert not c500_mufg.awaiting_program_start(tmp_path, later)
-    assert c500_mufg.awaiting_program_start(tmp_path, later.replace(month=12, day=1))
+    assert set(view.children) == {"panel"}
+    assert json.loads(view.settings_path.read_bytes()) == settings()
+    assert "trading_system.research_panel" in spawn.call_args.args[0]
+    assert not (tmp_path / "data/mufg-panel").exists()
     view.start_research()
-    assert spawn.call_count == 2
+    assert spawn.call_count == 1
+
+
+@pytest.mark.parametrize("brokers", [["mufg_esmart"], ["rakuten", "mufg_esmart"], ["rakuten"]])
+def test_old_settings_migrate_to_rakuten_preserving_custom_path(tmp_path, brokers):
+    old = {"brokers": brokers, "rakuten_app": "C:/Custom/楽天.exe", "mufg_app": "C:/Old/KabuS.exe"}
+    migrated = launcher.validate_settings(old)
+    assert migrated == {"brokers": ["rakuten"], "rakuten_app": old["rakuten_app"]}
+    assert old["brokers"] == brokers
+    path = tmp_path / "settings.json"
+    launcher.save_settings(path, old)
+    assert json.loads(path.read_bytes()) == migrated
+
+
+def test_launcher_load_persists_migrated_settings(tmp_path, monkeypatch):
+    import tkinter as tk
+
+    path = tmp_path / "data/desktop-launcher/settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "brokers": ["mufg_esmart"],
+                "rakuten_app": "C:/Custom/MarketSpeed2.exe",
+                "mufg_app": "C:/Old/KabuS.exe",
+            }
+        )
+    )
+    monkeypatch.setattr(launcher.Launcher, "refresh", Mock())
+    window = create_window(tk)
+    window.withdraw()
+    try:
+        screen = launcher.Launcher(window, tmp_path)
+        assert json.loads(path.read_bytes()) == {
+            "brokers": ["rakuten"],
+            "rakuten_app": "C:/Custom/MarketSpeed2.exe",
+        }
+        assert screen.selected() == ["rakuten"]
+        screen.vendor_executor.shutdown()
+        screen.daily_executor.shutdown()
+    finally:
+        window.destroy()

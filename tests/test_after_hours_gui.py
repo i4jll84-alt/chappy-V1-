@@ -1,8 +1,6 @@
-"""Exercise the launcher and continuous MUFG prompt with no Excel or broker transport."""
+"""Exercise Rakuten launcher cutoff and bounded Tk startup recovery."""
 
-import json
-import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,9 +8,6 @@ import pytest
 
 from trading_system import desktop_launcher as gui
 from trading_system import tk_startup
-from trading_system.brokers import market_data
-from trading_system.brokers.locking import single_writer
-from trading_system.brokers.mufg_esmart import capture
 
 
 def instant(value):
@@ -69,31 +64,6 @@ def test_rakuten_workbook_and_launch_boundary(tmp_path, monkeypatch, at, exists,
         assert int(cutoff) == int(instant("2026-11-02T15:59:00+09:00").timestamp())
 
 
-@pytest.mark.parametrize("at", ["2026-11-02T16:00:00+09:00", "2026-11-03T09:00:00+09:00"])
-def test_mufg_resume_confirmation_crossing_rakuten_cutoff(tmp_path, monkeypatch, at):
-    screen = view(tmp_path, ["rakuten", "mufg_esmart"])
-    screen.workbook.touch()
-    gui.request_stop(tmp_path, "mufg_esmart")
-    clock = [ns("2026-11-02T15:58:59+09:00")]
-
-    def confirm(*_):
-        clock[0] = ns(at)
-        return True
-
-    monkeypatch.setattr(gui, "time_ns", lambda: clock[0])
-    monkeypatch.setattr("tkinter.messagebox.askyesno", confirm)
-    monkeypatch.setattr(gui.os, "startfile", Mock(side_effect=AssertionError), raising=False)
-    child = Mock()
-    monkeypatch.setattr(gui.subprocess, "Popen", child)
-    gui.Launcher.start(screen)
-    assert set(screen.children) == {"rakuten", "mufg_esmart"}
-    command = child.call_args_list[0].args[0]
-    assert (
-        int(command[command.index("-RecoveryCutoffUnix") + 1])
-        == ns("2026-11-02T15:59:00+09:00") // 1_000_000_000
-    )
-
-
 def test_manual_workbook_button_opens_even_after_close(tmp_path, monkeypatch):
     screen = view(tmp_path, ["rakuten"])
     screen.workbook.touch()
@@ -117,99 +87,6 @@ def test_elapsed_cutoff_between_preflight_and_native_open(tmp_path, monkeypatch)
     monkeypatch.setattr(gui, "time_ns", lambda: ns("2026-11-02T15:59:00+09:00"))
     monkeypatch.setattr(gui.os, "startfile", Mock(side_effect=AssertionError), raising=False)
     assert gui.Launcher.open_workbook(screen, cutoff) is None
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Windows launcher dialog")
-@pytest.mark.parametrize(
-    "event,reason",
-    [
-        ("deadline", "daytime_1600"),
-        ("overnight", "daytime_1600"),
-        ("stop", "operator_stop"),
-        ("duration", "duration_complete"),
-        ("cancel", "prompt_cancelled"),
-        ("submit_at_stop", "operator_stop"),
-        ("submit_at_cutoff", "daytime_1600"),
-    ],
-)
-def test_real_hidden_tk_prompt_closes_and_releases_lock(
-    tmp_path, monkeypatch, capsys, event, reason
-):
-    import tkinter as tk
-    from tkinter import ttk
-
-    clock = [instant("2026-11-02T15:59:59+09:00")]
-    root = gui.collector_root(tmp_path, "mufg_esmart")
-    make_window = tk.Tk
-    windows, watchdog, callbacks = [], [], []
-
-    def widgets(widget):
-        for child in widget.winfo_children():
-            yield child
-            yield from widgets(child)
-
-    def trigger(window):
-        callbacks.append(event)
-        assert all(e.cget("show") == "*" for e in widgets(window) if isinstance(e, ttk.Entry))
-        with pytest.raises(ValueError):
-            with single_writer(root):
-                pass
-        if event in ("deadline", "submit_at_cutoff"):
-            clock[0] += timedelta(seconds=1)
-        elif event == "overnight":
-            clock[0] += timedelta(hours=17)
-        elif event == "duration":
-            clock[0] += timedelta(seconds=1)
-        elif event in ("stop", "submit_at_stop"):
-            gui.request_stop(tmp_path, "mufg_esmart")
-        if event in ("cancel", "submit_at_stop", "submit_at_cutoff"):
-            text = "取消" if event == "cancel" else "開始"
-            next(
-                b for b in widgets(window) if isinstance(b, ttk.Button) and b.cget("text") == text
-            ).invoke()
-
-    def hidden_tk():
-        window = make_window()
-        window.withdraw()
-        windows.append(window)
-        # Keep the real Tk timers and controls. The fixture never displays a window.
-        window.deiconify = lambda: None
-        window.after(10, trigger, window)
-
-        def timeout():
-            watchdog.append(True)
-            next(
-                b for b in widgets(window) if isinstance(b, ttk.Button) and b.cget("text") == "取消"
-            ).invoke()
-
-        window.after(4000, timeout)
-        return window
-
-    if event == "duration":
-        clock[0] = instant("2026-11-02T10:00:00+09:00")
-    monkeypatch.setattr(tk, "Tk", hidden_tk)
-    client = Mock(side_effect=AssertionError("unexpected client construction"))
-    monkeypatch.setattr(capture, "Client", client)
-    monkeypatch.setattr(
-        capture, "run", lambda *args, **kw: market_data.run(*args, **kw, clock=lambda: clock[0])
-    )
-    args = ["--root", str(root), "--prompt"]
-    if event == "duration":
-        args.extend(["--max-seconds", "1"])
-    assert capture.main(args) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert len(windows) == 1 and callbacks == [event] and not watchdog
-    assert result["stop_reason"] == reason and result["samples"] == 0
-    assert (
-        result["normal_exit"]
-        and result["data_consistency_verified"]
-        and result["order_requests"] == 0
-    )
-    assert json.loads((root / "status.json").read_bytes())["status"] == "stopped"
-    assert len(list((root / "sessions").glob("*.json"))) == 1
-    client.assert_not_called()
-    with single_writer(root):
-        pass
 
 
 @pytest.mark.parametrize(

@@ -140,7 +140,7 @@ class MonitorWorker(threading.Thread):
                         board = board_quotes(self.project, codes, now)
                     except sqlite3.Error:
                         board = {}
-                        issue += " 板の保存データを読めません。"
+                        issue += " 楽天RSSの保存データを読めません。"
                     rss = rss_quotes(payload.get("quotes", {}), now)
                     prices = {r["code"]: latest_quote(r, rss, board) for r in rows}
                     bars = candles(payload.get("bars", []), selected[1], now) if selected else []
