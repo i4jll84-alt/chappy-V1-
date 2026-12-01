@@ -470,7 +470,21 @@ class PlanDashboard:
 
         tab = ttk.Frame(notebook, padding=(20, 12))
         notebook.add(tab, text="保有銘柄")
-        ttk.Label(tab, text="フォワードテストの保有銘柄", style="Title.TLabel").pack(anchor="w")
+        header = ttk.Frame(tab)
+        header.pack(fill="x")
+        ttk.Label(header, text="フォワードテストの保有銘柄", style="Title.TLabel").pack(side="left")
+        self.market_window = None
+
+        def open_monitor():
+            from trading_system.paper_monitor import Monitor
+
+            if self.market_window is None or not self.market_window.winfo_exists():
+                self.market_window = tk.Toplevel(tab)
+                Monitor(self.market_window, self.project)
+            self.market_window.deiconify()
+            self.market_window.lift()
+
+        ttk.Button(header, text="日中の保有モニターを開く", command=open_monitor).pack(side="right")
         self.holdings_status = tk.StringVar(master=tab)
         ttk.Label(tab, textvariable=self.holdings_status, wraplength=800, justify="left").pack(
             anchor="w", pady=(8, 10)
