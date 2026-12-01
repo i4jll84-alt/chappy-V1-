@@ -54,6 +54,11 @@ def renderer_python(config):
         return configured
     if importlib.util.find_spec("reportlab") is not None:
         return Path(sys.executable)
+    cached = (
+        Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe"
+    )
+    if cached.is_file():
+        return cached
     base = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"
     choices = sorted(
         base.glob("OpenAI.CodexPrimaryRuntime.*/dependencies/python/python.exe"), reverse=True

@@ -50,6 +50,23 @@ def invoke(project, output, **kwargs):
     )
 
 
+def test_renderer_uses_current_bundle_when_configured_version_is_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(r.importlib.util, "find_spec", lambda name: None)
+    current = (
+        tmp_path / ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe"
+    )
+    current.parent.mkdir(parents=True)
+    current.touch()
+    configured = tmp_path / "old-version" / "python.exe"
+    config = {"renderer_python": str(configured)}
+    assert r.renderer_python(config) == current
+
+    configured.parent.mkdir()
+    configured.touch()
+    assert r.renderer_python(config) == configured
+
+
 def test_three_reports_repeat_without_rendering_or_packet_rewrite(tmp_path):
     project, output = setup(tmp_path)
     result = invoke(project, output)
