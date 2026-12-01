@@ -23,7 +23,7 @@ $irLogon = New-ScheduledTaskTrigger -AtLogOn -User $irUser
 $irLogon.EndBoundary = $irExpiry.ToString('yyyy-MM-ddTHH:mm:sszzz')
 $irPrincipal = New-ScheduledTaskPrincipal -UserId $irUser -LogonType Interactive -RunLevel Limited
 $irSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)
-$irTask = New-ScheduledTask -Action $irAction -Trigger @($irTimer, $irLogon) -Principal $irPrincipal -Settings $irSettings -Description 'Resume a missed IRBANK 21:00 JST run when Codex desktop is available; preserve daily quota and authorized acquisition deadline.'
+$irTask = New-ScheduledTask -Action $irAction -Trigger @($irTimer, $irLogon) -Principal $irPrincipal -Settings $irSettings -Description 'Resume a missed IRBANK run at the configured JST time when Codex desktop is available; preserve daily quota and authorized acquisition deadline.'
 if ($Preview) {
     [pscustomobject]@{
         TaskName=$irName; Execute=$irAction.Execute; Arguments=$irAction.Arguments
