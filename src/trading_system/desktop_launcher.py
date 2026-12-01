@@ -22,7 +22,7 @@ NAMES = {
     "rakuten": "楽天 接続確認",
     "mufg_esmart": "カブコム 接続確認",
     "panel": "楽天・比較用研究取得",
-    "kabu_panel": "カブコム研究・プランC板取得",
+    "kabu_panel": "カブコム研究・プランB板取得",
 }
 ROOTS = {
     "rakuten": "rss-continuous",
@@ -408,7 +408,7 @@ class Launcher:
         ttk.Label(frame, text="個別株データ取得", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             frame,
-            text="「プログラム開始」で選択した証券会社の取得を開始します。プランC板口座の稼働中は三菱UFJの板も取得します。",
+            text="「プログラム開始」で選択した証券会社の取得を開始します。プランB板口座の稼働中は三菱UFJの板も取得します。",
         ).pack(anchor="w", pady=(4, 8))
         selection = ttk.LabelFrame(frame, text="対象の証券会社", padding=12)
         selection.pack(fill="x")

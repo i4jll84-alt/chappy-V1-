@@ -43,6 +43,7 @@ def plan_order(packet):
         PLAN_ORDER,
         ("A", "B", "A9", "A10"),
         ("A", "B"),
+        ("B", "C500", "C500M", "B_SL20", "C500_SL10", "C500M_SL10"),
         ("A", "B", "C500"),
         ("A", "B", "C500", "C500M"),
         ("A", "B", "C500", "C500M", "B_SL20", "C500_SL10", "C500M_SL10"),
@@ -208,7 +209,8 @@ def plan_meta(plan: dict) -> dict:
 def plan_name(key: str, plan: dict) -> str:
     meta = plan_meta(plan)
     label = first(plan, "label", "name", default=first(meta, "label", "name", "strategy_name"))
-    return f"プラン{key}" if not label else f"プラン{key}  |  {label}"
+    heading = plan.get("display_name", f"プラン{key}")
+    return heading if not label else f"{heading}  |  {label}"
 
 
 def metrics(plan: dict, period: str) -> dict:
@@ -431,7 +433,7 @@ def make_chart(key: str, plan: dict, metric: dict, width: float, height: float) 
                 )
     # Endpoint labels are staggered when lines meet, rather than drawn on top of each other.
     last_benchmark = benchmark[-1]
-    labels = [(f"プラン{key}", last_equity, plan_color)]
+    labels = [(plan.get("display_name", f"プラン{key}"), last_equity, plan_color)]
     if last_benchmark is not None:
         labels.append(("TOPIX換算", last_benchmark, TOPIX))
     label_min, label_max, label_gap = lower + 4, upper - 7, 30
@@ -531,7 +533,12 @@ def overview(packet: dict, period: str) -> list:
             equity = number(initial) + number(realized)
         rows.append(
             [
-                p({"C500": "C500（日足）", "C500M": "C500M（三菱UFJ板）"}.get(key, f"プラン{key}")),
+                p(
+                    plan.get("display_name")
+                    or {"C500": "C500（日足）", "C500M": "C500M（三菱UFJ板）"}.get(
+                        key, f"プラン{key}"
+                    )
+                ),
                 p(money(equity), "right"),
                 signed_cell(realized, lambda x: money(x, True)),
                 signed_cell(plan.get("unrealized_jpy"), lambda x: money(x, True)),
@@ -569,7 +576,7 @@ def overview(packet: dict, period: str) -> list:
             )
             rows.append(
                 [
-                    p(key, "head"),
+                    p(packet["plans"].get(key, {}).get("display_name", key), "head"),
                     signed_cell(metric.get("return_pct"), percent),
                     signed_cell(metric.get("topix_return_pct"), percent),
                     signed_cell(metric.get("excess_points"), lambda x: percent(x, "pt")),

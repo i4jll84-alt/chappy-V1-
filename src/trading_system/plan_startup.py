@@ -48,7 +48,7 @@ def run_startup(project, *, now=None, supplemental=True):
                 return run_due(project, now=tick())
 
             recovery = attempt(
-                plan_recovery.recover, project, now=tick(), on_a_inputs=freeze_available
+                plan_recovery.recover, project, now=tick, on_a_inputs=freeze_available
             )
             target = None if recovery.get("status") == "busy" else recovery.get("target")
             # Use newly verified inputs even when another independent feed is still missing.

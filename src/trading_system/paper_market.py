@@ -219,7 +219,12 @@ class Books:
 
     def load(self, now):
         registry = json.loads((self.project / "config/forward-plans.json").read_bytes())
-        keys = [plan["id"] for plan in registry["plans"] if plan["stage"] == "active"]
+        self.labels = {
+            p["id"]: p.get("display_name", p["id"])
+            for p in registry["plans"]
+            if p["stage"] == "active"
+        }
+        keys = list(self.labels)
         summary = json.loads((self.project / "data/plan-forward/summary.json").read_bytes())
         plans = {key: summary["plans"][key] for key in keys if key in summary["plans"]}
         holdings = self.reader.read(plans, now)

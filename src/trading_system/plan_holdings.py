@@ -164,19 +164,25 @@ def positions(project, key, plan):
 
 def holdings_snapshot(project, plans, now):
     rows, statuses = [], []
-    for key in ordered_accounts(dict.fromkeys(("A", "B", *plans))):
+    expected = (
+        plans
+        if any(p.get("display_name") for p in plans.values())
+        else dict.fromkeys(("A", "B", *plans))
+    )
+    for key in ordered_accounts(expected):
         if key not in plans:
             statuses.append(f"{key}：口座記録待ち")
             continue
+        label = plans[key].get("display_name", key)
         try:
             held = positions(project, key, plans[key])
             rows.extend(held)
             suffix = (
                 f"（保有記録 {plans[key]['last_mark']}）" if plans[key].get("last_mark") else ""
             )
-            statuses.append(f"{key}：保有{len(held)}銘柄" + suffix)
+            statuses.append(f"{label}：保有{len(held)}銘柄" + suffix)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            statuses.append(f"{key}：保有記録を確認できません")
+            statuses.append(f"{label}：保有記録を確認できません")
     prices, master, day, issue = saved_prices(project, now) if rows else ({}, {}, None, "")
     for row in rows:
         code = row["code"]

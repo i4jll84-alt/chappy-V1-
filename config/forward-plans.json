@@ -3,7 +3,7 @@
     {
       "id": "A",
       "name": "基準③（日証金込み・保有上限なし・主集計方式）",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "plan_a_forward",
       "version": "s3-jsf-morning-v1",
       "start": "2026-11-19",
@@ -18,29 +18,32 @@
       "start": "2026-11-27",
       "capital": 3000000,
       "hard_stop_loss_pct": null,
-      "execution_model": "daily_bar_v1"
+      "execution_model": "daily_bar_v1",
+      "display_name": "A（日足）"
     },
     {
       "id": "C500",
-      "name": "プランC（500ー888）・日足",
+      "name": "日足",
       "stage": "active",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-11-27",
       "capital": 5000000,
       "hard_stop_loss_pct": null,
-      "execution_model": "daily_bar_v1"
+      "execution_model": "daily_bar_v1",
+      "display_name": "B（日足）"
     },
     {
       "id": "C500M",
-      "name": "プランC（500ー888）・三菱UFJ板",
+      "name": "三菱UFJ板",
       "stage": "active",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-11-27",
       "capital": 5000000,
       "hard_stop_loss_pct": null,
-      "execution_model": "mufg_esmart_board_v1"
+      "execution_model": "mufg_esmart_board_v1",
+      "display_name": "B（受信板）"
     },
     {
       "id": "B_SL20",
@@ -51,29 +54,32 @@
       "start": "2026-12-01",
       "capital": 3000000,
       "hard_stop_loss_pct": 0.2,
-      "execution_model": "daily_bar_v1"
+      "execution_model": "daily_bar_v1",
+      "display_name": "A（日足・20%損切り）"
     },
     {
       "id": "C500_SL10",
-      "name": "プランC（500ー888）・日足・固定10%損切り",
+      "name": "日足・固定10%損切り",
       "stage": "active",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-12-01",
       "capital": 5000000,
       "hard_stop_loss_pct": 0.1,
-      "execution_model": "daily_bar_v1"
+      "execution_model": "daily_bar_v1",
+      "display_name": "B（日足・10%損切り）"
     },
     {
       "id": "C500M_SL10",
-      "name": "プランC（500ー888）・三菱UFJ板・固定10%損切り",
+      "name": "三菱UFJ板・固定10%損切り",
       "stage": "active",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-12-01",
       "capital": 5000000,
       "hard_stop_loss_pct": 0.1,
-      "execution_model": "mufg_esmart_board_v1"
+      "execution_model": "mufg_esmart_board_v1",
+      "display_name": "B（受信板・10%損切り）"
     },
     {
       "id": "C",

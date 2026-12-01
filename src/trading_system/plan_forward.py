@@ -117,6 +117,7 @@ def brief_status(report):
     """Project the saved status only. Keep missing, null and false observations distinct."""
     fields = (
         "version",
+        "display_name",
         "status",
         "processing_status",
         "last_mark",
@@ -178,7 +179,7 @@ def publish_page(root, report):
     for key, plan, positions, net in marked_plans(report):
         status = display_status(plan)
         fields = (
-            f"{key}　{plan['name']}",
+            f"{plan.get('display_name', key)}　{plan['name']}",
             plan["start"],
             yen(plan["capital"]),
             yen(plan.get("cash")),
@@ -327,6 +328,8 @@ def run_due(project, *, now=None, recovery_signal=None, account_ids=None):
                         else type(exc).__name__
                     )
                     row = {"name": plan["name"], **spec, "status": "error", "issue": reason}
+                if plan.get("display_name"):
+                    row["display_name"] = plan["display_name"]
                 report["plans"][key] = row
             report["status"] = summary_status(report["plans"])
             if account_ids is not None:
@@ -334,6 +337,8 @@ def run_due(project, *, now=None, recovery_signal=None, account_ids=None):
                 if path.is_file():
                     # Keep the time of the last full check. Date only the refreshed rows.
                     combined = read(path)
+                    active = {p["id"] for p in plans if p["stage"] == "active"}
+                    combined["plans"] = {k: v for k, v in combined["plans"].items() if k in active}
                     combined["plans"].update(
                         {
                             k: dict(v, checked_at=current_time().isoformat())

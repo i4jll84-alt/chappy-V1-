@@ -783,6 +783,8 @@ def build_report_packet(project, asof, *, now=None):
     retired = {p["id"] for p in registry if p["stage"] == "retired"}
     if v21 and {"A9", "A10"} <= retired:
         ids = ("A", "B")
+    if v21 and "A" in retired:
+        ids = ("B",)
     for key, spec in active.items():
         if key not in ids and spec.get("adapter") in ("plan_b_v21", "plan_c500"):
             ids = (*ids, key)

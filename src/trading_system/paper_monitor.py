@@ -144,12 +144,13 @@ class MonitorWorker(threading.Thread):
                     rss = rss_quotes(payload.get("quotes", {}), now)
                     prices = {r["code"]: latest_quote(r, rss, board) for r in rows}
                     bars = candles(payload.get("bars", []), selected[1], now) if selected else []
+                    names = self.books.labels
                     self.output.put(
                         dict(
-                            rows=rows,
-                            states=states,
+                            rows=[dict(row, plan=names[row["plan"]]) for row in rows],
+                            states={names[k]: v for k, v in states.items()},
                             fills={
-                                k: session_fills(self.project, k, day, now)
+                                names[k]: session_fills(self.project, k, day, now)
                                 for k, (_, day) in states.items()
                             },
                             issue=issue,
@@ -267,7 +268,7 @@ class Monitor:
         controls = ttk.Frame(page)
         controls.pack(fill="x", pady=(6, 2))
         ttk.Label(controls, text="口座").pack(side="left")
-        self.filter = ttk.Combobox(controls, width=9, state="readonly", textvariable=self.account)
+        self.filter = ttk.Combobox(controls, width=22, state="readonly", textvariable=self.account)
         self.filter.pack(side="left", padx=6)
         self.filter.bind("<<ComboboxSelected>>", lambda _: self.render())
         self.sort_button = ttk.Button(
@@ -306,14 +307,17 @@ class Monitor:
         ):
             self.fills.heading(col, text=label)
             self.fills.column(
-                col, width=100, minwidth=55, anchor="e" if col in {"qty", "price"} else "w"
+                col,
+                width=155 if col == "plan" else 100,
+                minwidth=55,
+                anchor="e" if col in {"qty", "price"} else "w",
             )
         fill_scroll = ttk.Scrollbar(fills_tab, orient="vertical", command=self.fills.yview)
         self.fills.configure(yscrollcommand=fill_scroll.set)
         fill_scroll.pack(side="right", fill="y")
         self.fills.pack(side="left", fill="both", expand=True)
         cols = (
-            ("plan", "口座", 63),
+            ("plan", "口座", 155),
             ("code", "コード", 58),
             ("name", "銘柄名", 126),
             ("fill", "ペーパー約定", 119),

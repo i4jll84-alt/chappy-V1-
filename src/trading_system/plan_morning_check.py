@@ -304,6 +304,7 @@ def record_startup(project, report, *, now=None):
     rows = {
         k: assess_plan(project, k, specs.get(k), signal, target, start, deadline, checked)
         for k in ("A", "B")
+        if specs.get(k, {}).get("stage") != "retired"
     }
     for key in (k for k in specs if k not in ("A", "B")):
         spec = specs.get(key)
@@ -341,6 +342,8 @@ def record_startup(project, report, *, now=None):
             account / "sessions" / target / "preopen_stop.json"
         ).exists()
     for key, item in rows.items():
+        if specs.get(key, {}).get("display_name"):
+            item["display_name"] = specs[key]["display_name"]
         if item["state"] != "outside" and (
             switches[key] or (key != "C" and (project / "data/swing-forward/STOP").exists())
         ):
@@ -376,7 +379,9 @@ def record_startup(project, report, *, now=None):
             decision_at=final.isoformat(),
             seconds_to_open=math.floor((deadline - final).total_seconds()),
         )
-    apply_state(base, grade, "／".join(f"{k} {r['label']}" for k, r in rows.items()))
+    apply_state(
+        base, grade, "／".join(f"{r.get('display_name', k)} {r['label']}" for k, r in rows.items())
+    )
     if (
         grade == "met"
         and (project / "data/plan-forward/recovery/evening" / (signal + ".json")).is_file()

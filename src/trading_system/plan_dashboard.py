@@ -32,9 +32,9 @@ STEP_LABELS = {
     "short_public": "空売り公表情報",
     "review": "日次レビュー",
     "plans": "ペーパー口座更新",
-    "a_preopen": "Aプランの寄付前判定（初回）",
-    "native_evening": "Bプランの引け判定",
-    "native_positions": "Bプランの建玉・受渡",
+    "a_preopen": "朝の寄付前判定（初回）",
+    "native_evening": "旧A0-5の引け判定",
+    "native_positions": "旧A0-5の建玉・受渡",
     "next_panel": "次の営業日の研究用データ",
     "intraday_panel": "次の営業日の研究用データ",
 }
@@ -245,7 +245,7 @@ def plan_evidence(report, key, expired=False):
     label = morning_text(result.get("label")) or "判定待ち"
     if expired and result.get("state") == "pending":
         label = "期限経過・確定記録なし"
-    line = f"{key}　{label}　　確定 {stamp}"
+    line = f"{result.get('display_name', key)}　{label}　　確定 {stamp}"
     if result.get("candidate_count") is not None:
         line += f"　　候補 {result['candidate_count']}銘柄"
     if result.get("order_count") is not None:
@@ -544,7 +544,7 @@ class PlanDashboard:
                 "end",
                 tags=(profit_tag(row.get("net")),),
                 values=(
-                    row["plan"],
+                    plans.get(row["plan"], {}).get("display_name", row["plan"]),
                     display_code,
                     row["name"],
                     share_price(row["shares"]),
@@ -750,7 +750,10 @@ class PlanDashboard:
                 self.accounts.delete(key)
         for index, key in enumerate(ordered_accounts(self.plans)):
             p = self.plans[key]
-            row = (ACCOUNT_LABELS.get(key, key + "プラン"), *account_line(p))
+            row = (
+                p.get("display_name") or ACCOUNT_LABELS.get(key, key + "プラン"),
+                *account_line(p),
+            )
             net, _ = performance(p.get("nav"), p.get("capital"))
             tags = (profit_tag(net),)
             if self.accounts.exists(key):
@@ -831,7 +834,8 @@ class PlanDashboard:
         else:
             key = chosen[0]
             field = self.account_field
-            self.detail_box.configure(text=f"{self.accounts.heading(field, 'text')} — {key}プラン")
+            label = self.plans[key].get("display_name", key + "プラン")
+            self.detail_box.configure(text=f"{self.accounts.heading(field, 'text')} — {label}")
             value = self.account_detail(key, field)
         if self.detail.get() != value:
             self.detail.set(value)
@@ -845,8 +849,9 @@ class PlanDashboard:
             count = len(plan.get("picks", []))
         evidence = self.morning.get("plans", {}).get(key)
         source = morning_text(evidence.get("source_note")) if isinstance(evidence, dict) else None
+        display_name = plan.get("display_name", key)
         summary = (
-            f"{key}　{plan.get('name', '')}　　現金 {yen(plan.get('cash'))}　　"
+            f"{display_name}　{plan.get('name', '')}　　現金 {yen(plan.get('cash'))}　　"
             f"最終判定 {plan.get('last_decision') or '未判定'}"
             + (f"　　候補 {count}銘柄" if count is not None else "")
             + (f"　　予定 {plan['orders']}件" if plan.get("orders") is not None else "")

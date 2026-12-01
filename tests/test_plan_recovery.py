@@ -253,6 +253,9 @@ def test_preopen_checks_frozen_a_despite_independent_plan_outcome(tmp_path):
             tmp_path, d, n, dict(status=overall, plans={"A": row | fields}), checked
         )["status"]
 
+    v21 = dict(row, adapter="plan_b_v21", display_name="A（日足）", decision_status="exits_only")
+    renamed = dict(status="ok", plans={"B": v21})
+    assert recovery.preopen_result(tmp_path, d, n, renamed, now)["status"] == "ready"
     assert assess({}, "error") == "ready"
     assert (
         assess({"decision_status": None, "last_decision": None, "status": "waiting_inputs"})

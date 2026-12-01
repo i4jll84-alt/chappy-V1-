@@ -30,6 +30,9 @@ def read(path):
 
 
 def clock(now):
+    if callable(now):
+        # Reuse the startup clock for both decision recording and deadline verification.
+        return now
     if now is None:
         return lambda: datetime.now(JST)
     if now.utcoffset() is None:
@@ -427,6 +430,11 @@ def preopen_result(project, target, next_session, response, checked):
         return result("busy", reason="paper_busy")
     row = response.get("plans", {}).get("A")
     if row is None:
+        # The V21 baseline continues under the new Plan A operating name.
+        baseline = response.get("plans", {}).get("B", {})
+        if baseline.get("adapter") == "plan_b_v21" and baseline.get("display_name"):
+            row = baseline
+    if row is None:
         configured = read(project / "config/forward-plans.json")["plans"]
         if all(p["id"] != "A" or p["stage"] != "active" for p in configured):
             return result("skipped", reason="plan_not_active")
@@ -441,7 +449,9 @@ def preopen_result(project, target, next_session, response, checked):
         return result("pending" if checked < deadline else "missed", reason="plan_a_pending")
     if decision in ("stopped", "disabled", "stopped_preopen"):
         return result("stopped", reason="plan_a_stopped")
-    if decision != "ready":
+    if decision != "ready" and not (
+        decision == "exits_only" and row.get("adapter") == "plan_b_v21"
+    ):
         state = "missed" if decision == "missed_preopen" or checked >= deadline else "pending"
         return result(state, reason="plan_a_pending")
     recorded = datetime.fromisoformat(row.get("decision_recorded_at") or "")

@@ -141,3 +141,29 @@ def test_brief_status_before_first_run_creates_no_data(tmp_path, capsys):
     assert plans.main(["--project", str(tmp_path), "--status-brief"]) == 0
     assert json.loads(capsys.readouterr().out) == {"status": "not_started", "plans": {}}
     assert list(tmp_path.iterdir()) == []
+
+
+def test_operating_names_preserve_existing_books_and_skip_retired(tmp_path, monkeypatch):
+    a, b = active("A"), active("B")
+    seen = []
+
+    def advance(_project, book, *, start, capital, now):
+        seen.append(book.name)
+        return dict(
+            status="ready", initial_capital=capital, cash=capital, nav=capital, positions={}
+        )
+
+    monkeypatch.setattr(
+        plans.importlib, "import_module", lambda _: SimpleNamespace(advance=advance)
+    )
+    setup_catalog(tmp_path, a, b)
+    plans.run_due(tmp_path)
+    root = tmp_path / "data/plan-forward"
+    enrolled = (root / "accounts/B/enrollment.json").read_bytes()
+    seen.clear()
+    setup_catalog(tmp_path, dict(a, stage="retired"), dict(b, display_name="A（日足）"))
+    plans.run_due(tmp_path, account_ids=["B"])
+    after = plans.read(root / "summary.json")["plans"]
+    assert seen == ["B"] and set(after) == {"B"} and after["B"]["display_name"] == "A（日足）"
+    assert (root / "accounts/B/enrollment.json").read_bytes() == enrolled
+    assert "A（日足）" in (root / "summary.html").read_text(encoding="utf8")

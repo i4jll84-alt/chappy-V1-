@@ -253,7 +253,7 @@ def run(
                     return stopped() or (one_pass and time.monotonic() >= prompt_timeout)
 
                 password = prompt(
-                    prompt_stop, "研究用・プランCの株価と板（取得専用）", one_pass=one_pass
+                    prompt_stop, "研究用・プランBの株価と板（取得専用）", one_pass=one_pass
                 )
                 if stopped() or not password:
                     status("stopped", stopped() or "prompt_cancelled")

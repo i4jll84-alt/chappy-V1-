@@ -12,6 +12,8 @@ def test_launcher_advances_plans_before_supplemental_jobs(tmp_path, monkeypatch,
     target = "2026-11-19"
 
     def recover(project, *, now, on_a_inputs):
+        shared_clock = plan_startup.plan_recovery.clock(now)
+        assert shared_clock is now
         calls.append("fetch")
         return {"status": "attention", "target": target}
 
