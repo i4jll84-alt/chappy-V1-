@@ -13,7 +13,7 @@ if ($reportExisting -and ($reportExisting.Actions.Execute -ne $reportPython -or
 }
 $reportUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $reportAction = New-ScheduledTaskAction -Execute $reportPython -Argument $reportArguments -WorkingDirectory $reportProject
-$reportDaily = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At '22:50'
+$reportDaily = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At '22:10'
 $reportLogon = New-ScheduledTaskTrigger -AtLogOn -User $reportUser
 $reportLogon.Delay = 'PT5M'
 $reportPrincipal = New-ScheduledTaskPrincipal -UserId $reportUser -LogonType Interactive -RunLevel Limited

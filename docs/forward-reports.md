@@ -18,7 +18,7 @@
 
 ## 自動実行
 
-- Windowsタスク JPX-ForwardReports-AfterClose: 平日22:50 JST。ユーザーログオン中はCodexアプリを閉じていても実行する。
+- Windowsタスク JPX-ForwardReports-AfterClose: 平日22:10 JST。ユーザーログオン中はCodexアプリを閉じていても実行する。
 - 起動補完: Windowsログオン5分後とStartWhenAvailable。失敗時15分間隔で2回再試行。PCの電源断中には実行されず、未取得の市場データを生成しない。
 - Codex予約「フューチャーテスト日次・週次・年次レポート」: 平日23:00。既存生成物を検証し、必要な場合だけ再生成する。
 - data/forward-reports/config.json に出力先、PDF用Python、Codex予約ID/設定ファイルを保存する。Codex予約がACTIVEでない、削除された、またはautomatic_enabled=falseならWindows経路も実行しない。
