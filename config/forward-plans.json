@@ -1,6 +1,17 @@
 {
   "plans": [
     {
+      "id": "C_SHARED",
+      "name": "逆張りD 5-2＋新プランB 1-A（共通信用口座）",
+      "stage": "active",
+      "adapter": "shared_c_forward",
+      "version": "shared-c-d52-b1a-140-20261203",
+      "start": "2026-12-02",
+      "capital": 5000000,
+      "execution_model": "shared_c_rakuten_paper_v1",
+      "display_name": "C（共通信用・1.4倍）"
+    },
+    {
       "id": "A",
       "name": "基準③（日証金込み・保有上限なし・主集計方式）",
       "stage": "retired",

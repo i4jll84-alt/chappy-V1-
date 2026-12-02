@@ -28,7 +28,7 @@ def active(project, signal):
         p["id"]
         for p in catalog(project)
         if p["stage"] == "active"
-        and p["adapter"] in ("plan_b_v21", "plan_c500")
+        and p["adapter"] in ("plan_b_v21", "plan_c500", "shared_c_forward")
         and p["start"] <= signal
     ]
 
@@ -101,7 +101,8 @@ def acquire(project, day, dates, asof, slot, cutoff, clock):
 def board_stats(project, day, lo, hi):
     registry = project / "config/forward-plans.json"
     rakuten = registry.is_file() and any(
-        p.get("execution_model") == "rakuten_rss_board_v1" and p.get("rakuten_from", "") <= day
+        (p.get("execution_model") == "rakuten_rss_board_v1" and p.get("rakuten_from", "") <= day)
+        or (p.get("adapter") == "shared_c_forward" and p["start"] < day)
         for p in catalog(project)
         if p["stage"] == "active"
     )
@@ -218,7 +219,8 @@ def observe(project, now, config):
         any_verified = False
         late_received = False
         rows = {}
-        for key in active(project, day):
+        # A plan starts with cash at its baseline close. Its first monitored open is later.
+        for key in active(project, (d - timedelta(days=1)).isoformat()):
             p = decision_path(project, key, day)
             if not p.exists():
                 rows[key] = dict(status="missing")
@@ -332,6 +334,17 @@ def scheduled(project, clock=lambda: datetime.now(policy.JST)):
     if moment < cutoff:
         scheduled_at = datetime.fromisoformat(day + "T" + slot + ":00+09:00")
         acquire(project, day, dates, scheduled_at, slot, cutoff, clock)
+    if "C_SHARED" in keys and clock() < cutoff:
+        from trading_system.research.shared_c_inputs import capture_public
+
+        notice = policy.journal(project, day) / "shared-c-jpx.json"
+        if not notice.exists() or read(notice).get("status") != "verified":
+            try:
+                manifest = capture_public(project)
+                info = {"status": "verified", "manifest": str(manifest.relative_to(project))}
+            except (httpx.HTTPError, OSError, ValueError) as exc:
+                info = {"status": "unavailable", "error": type(exc).__name__}
+            save(notice, dict(info, checked_at=clock().isoformat()))
     report = run_due(project, account_ids=keys)
     finish = clock()
     end_io = io_bytes()

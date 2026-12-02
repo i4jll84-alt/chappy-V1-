@@ -49,7 +49,11 @@ def apply_state(item, state, reason):
 
 
 def official(project, key, signal, target, spec):
-    if key in ("A", "A9", "A10", "C") or spec.get("adapter") in ("plan_b_v21", "plan_c500"):
+    if key in ("A", "A9", "A10", "C") or spec.get("adapter") in (
+        "plan_b_v21",
+        "plan_c500",
+        "shared_c_forward",
+    ):
         path = project / "data/plan-forward/accounts" / key / "sessions" / target / "decision.json"
         return read(path) if path.is_file() else None
     capital = spec["capital"]
@@ -162,6 +166,31 @@ def assess_plan(project, key, spec, signal, target, start, deadline, checked):
         return apply_state(item, "outside", "比較対象の開始前または非稼働")
     try:
         doc = official(project, key, signal, target, spec)
+        if spec.get("adapter") == "shared_c_forward":
+            freeze = datetime.fromisoformat(target + "T08:15:00+09:00")
+            if doc is None:
+                return apply_state(
+                    item, "pending" if checked < freeze else "missed", "08:15確定待ち"
+                )
+            at, cutoff = timestamp(doc["recorded_at"]), timestamp(doc["cutoff"])
+            if (
+                doc["target"] != target
+                or doc["signal"] != signal
+                or doc["strategy"] != spec["version"]
+            ):
+                return apply_state(item, "unverified", "凍結仕様または対象日が不一致")
+            item.update(
+                decision_at=at.isoformat(),
+                seconds_to_open=int((deadline - at).total_seconds()),
+                candidate_count=len(doc["picks"]),
+                order_count=len(doc["picks"]),
+                decision_sha256=hashlib.sha256(canonical(doc).encode()).hexdigest(),
+            )
+            if doc["status"] != "ready":
+                return apply_state(item, "guarded", doc.get("reason") or "新規買付見送り")
+            if not cutoff <= at <= min(freeze, checked) or not doc["refs"]:
+                return apply_state(item, "unverified", "08:15時点の入力証跡または確定時刻が不一致")
+            return apply_state(item, "verified_cutoff", "日証金・JPX・株価・TOPIXを08:15までに確認")
         family = (
             "A"
             if key in ("A9", "A10") or spec.get("adapter") in ("plan_b_v21", "plan_c500")
@@ -331,7 +360,7 @@ def record_startup(project, report, *, now=None):
         *(
             key
             for key, spec in specs.items()
-            if key != "B" and spec.get("adapter") in ("plan_b_v21", "plan_c500")
+            if key != "B" and spec.get("adapter") in ("plan_b_v21", "plan_c500", "shared_c_forward")
         ),
     ]
     if specs.get("B", {}).get("adapter") == "plan_b_v21":

@@ -70,6 +70,26 @@ def saved_prices(project, now):
 
 
 def positions(project, key, plan):
+    if plan.get("adapter") == "shared_c_forward":
+        result = []
+        for pos in sorted(plan["positions"], key=lambda p: (p["code"], p["strategy"])):
+            price, shares = positive(pos["entry_price"]), positive(pos["shares"])
+            fee = Decimal(str(pos["entry_fee"]))
+            if price is None or shares is None or not fee.is_finite() or fee < 0:
+                raise ValueError("invalid shared C holding")
+            result.append(
+                dict(
+                    plan=key,
+                    code=pos["code"],
+                    shares=shares,
+                    entry_date=pos["entry_date"],
+                    entry_price=price,
+                    acquisition_cost=price * shares + fee,
+                    holding_date=plan.get("last_mark"),
+                    note=pos["strategy"],
+                )
+            )
+        return result
     if key == "C" or plan.get("adapter") in ("plan_b_v21", "plan_c500"):
         return [
             dict(

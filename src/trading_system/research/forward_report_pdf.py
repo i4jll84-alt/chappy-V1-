@@ -39,7 +39,8 @@ PLAN_ORDER = ("A", "B", "C", "A9", "A10")
 
 def plan_order(packet):
     ids = tuple(packet.get("active_plan_ids", PLAN_ORDER))
-    if ids not in (
+    base = ids[:-1] if ids and ids[-1] == "C_SHARED" else ids
+    if base not in (
         PLAN_ORDER,
         ("A", "B", "A9", "A10"),
         ("A", "B"),
@@ -547,6 +548,18 @@ def overview(packet: dict, period: str) -> list:
             ]
         )
     story += [compact_table(rows, [150, 160, 175, 185, CONTENT_WIDTH - 670]), Spacer(1, 6)]
+    for key in plan_order(packet):
+        account = packet.get("plans", {}).get(key, {})
+        if account.get("margin_account"):
+            story += [
+                p(
+                    f"{account.get('display_name', key)} 信用NAV {money(account.get('nav'))}円"
+                    f" / cash {money(account.get('cash'))}円 / 決済時計上の信用金利累計 "
+                    f"{money(account.get('interest_jpy'))}円。確定資金の曲線は上表の定義によります。",
+                    "small",
+                )
+            ]
+
     for metric_period, title in ((period, "対象期間の比較"), ("inception", "各プラン開始来の比較")):
         rows = [
             [
@@ -712,12 +725,12 @@ def opening_buy_summary(packet: dict, accounts: list[dict]) -> list:
         for buy in plan.get("planned_buys") or []:
             if not complete or buy["status"] != "conditional":
                 continue
-            key = (buy["code"], buy.get("limit_price"))
+            key = (buy["code"], buy.get("limit_price"), buy.get("strategy", ""))
             names[key] = buy["name"]
             ranks[key] = min(ranks.get(key, float("inf")), buy.get("rank") or float("inf"))
             quantities[key, col] = money(buy["shares"], decimals=0) + "株"
     for key in sorted(names, key=lambda k: (ranks[k], k[0], k[1] or 0)):
-        code, limit = key
+        code, limit, _strategy = key
         row = [p(f"{code}　{names[key]}"), p(f"{limit:,.12g}" if limit else "未確認", "right")]
         for col, plan in enumerate(accounts):
             if plan.get("next_plan_status") != "complete":
@@ -821,7 +834,12 @@ def closes_table(plan: dict, metric: dict) -> list:
                 p(money(item.get("shares"), decimals=0), "right"),
                 p(money(item.get("entry_price")), "right"),
                 p(money(item.get("exit_price")), "right"),
-                p(money(item.get("fees")), "right"),
+                p(
+                    money(number(item["fees"]) + number(item["interest"]))
+                    if item.get("interest") is not None
+                    else money(item.get("fees")),
+                    "right",
+                ),
                 signed_cell(item.get("net"), lambda x: money(x, True)),
             ]
         )
@@ -853,6 +871,16 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         ),
         Spacer(1, 8),
     ]
+    if plan.get("margin_account"):
+        paid = money(plan.get("interest_jpy"))
+        story.append(
+            p(
+                f"信用NAV {money(plan.get('nav'))}円 = cash {money(plan.get('cash'))}円 + "
+                f"保有含み損益 {money(plan.get('unrealized_jpy'), True)}円。"
+                f"支払費用には売買手数料と決済時計上の信用金利（累計 {paid}円）を含みます。",
+                "small",
+            )
+        )
     if plan.get("board_source_note"):
         story.append(p(plan["board_source_note"], "small"))
     story += metric_panel(plan, period)
@@ -876,7 +904,10 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         *holding_table(holdings),
         Spacer(1, 3),
         p(
-            "評価損益は買付費用を含み、将来の売却費用は含みません。現在終"
+            "共通Cの保有含み損益は買付費用を再控除しません。買付費用はcash控除済み。"
+            "信用金利は決済時計上のため未払金利・将来の売却費用は未控除。"
+            if plan.get("margin_account")
+            else "評価損益は買付費用を含み、将来の売却費用は含みません。現在終"
             "値と価格日は銘柄ごとに表示。",
             "small",
         ),
@@ -933,6 +964,15 @@ def methodology_story(packet: dict) -> list:
             "績ではありません。",
         ),
     ]
+    if any(p.get("margin_account") for p in packet.get("plans", {}).values()):
+        entries.append(
+            (
+                "共通Cの信用口座",
+                "NAVはcash＋保有の含み損益。買付元本は信用建玉として扱いcashから控除しません。"
+                "買付費用はcashから一度だけ控除し、金利は決済時計上。確定曲線は他口座と同じく初期資金＋決済済み純損益で、"
+                "保有分の買付費用・未決済損益を含む信用NAVとは別です。D/Bで同じ銘柄を持つ場合も別建玉で表示。",
+            )
+        )
     rows = [[p(title, "head"), p(text)] for title, text in entries]
     story += [table(rows, [145, CONTENT_WIDTH - 145], header=False), Spacer(1, 5)]
     generated = packet.get("generated_at") or "未確認"
@@ -970,7 +1010,8 @@ def render_report(packet: dict, period: str, output: Path) -> dict:
         accounts = [
             packet["plans"][key]
             for key in plan_order(packet)
-            if packet["plans"][key].get("adapter") in ("plan_b_v21", "plan_c500")
+            if packet["plans"][key].get("adapter")
+            in ("plan_b_v21", "plan_c500", "shared_c_forward")
         ]
         if accounts:
             story = [*opening_buy_summary(packet, accounts), PageBreak(), *story]

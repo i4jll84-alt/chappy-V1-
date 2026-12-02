@@ -195,12 +195,18 @@ def session_fills(project, plan, day, now):
         ):
             return None
         modeled = "modeled_executions" in close
-        entries = close["modeled_executions" if modeled else "events"]
+        shared = plan == "C_SHARED"
+        entries = close["trades" if shared else ("modeled_executions" if modeled else "events")]
         if not isinstance(entries, list):
             return None
         fills = []
         for event in entries:
-            if modeled:
+            if shared:
+                if event["paper_only"] is not True:
+                    return None
+                side = {"BUY": "買い約定", "SELL": "売り約定"}[event["action"]]
+                executed = event["date"]
+            elif modeled:
                 side = {"BUY": "買い約定", "SELL": "売り約定"}[event["side"]]
                 executed = event["exec_date"]
             else:

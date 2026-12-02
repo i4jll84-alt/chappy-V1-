@@ -28,7 +28,18 @@ def board_accounts(project):
 
 
 def enabled(project):
-    return bool(board_accounts(project))
+    return bool(board_accounts(project) or _shared_enabled(project))
+
+
+def _shared_enabled(project):
+    path = project / "config/forward-plans.json"
+    plans = json.loads(path.read_bytes())["plans"] if path.is_file() else []
+    return any(
+        p.get("adapter") == "shared_c_forward"
+        and p.get("stage") == "active"
+        and p.get("execution_model") == "shared_c_rakuten_paper_v1"
+        for p in plans
+    )
 
 
 def _pending(decision):
@@ -73,6 +84,13 @@ def capture_codes(project, day):
         urgent += [p["コード5桁"][:4] for p in decision.get("orders", [])]
         urgent += [p["code"][:4] for p in decision.get("picks", [])]
         candidates += [p["code"][:4] for p in decision.get("ranked", [])]
+    if _shared_enabled(project):
+        from .shared_c_forward import watch_codes as shared_codes
+
+        extra = shared_codes(project, day)
+        if any(not isinstance(c, str) or not re.fullmatch(r"[0-9][0-9A-Z]{3}0", c) for c in extra):
+            raise ValueError("shared_c_invalid_board_symbol")
+        urgent.extend(c[:4] for c in extra)
     return list(dict.fromkeys([*urgent, *candidates]))
 
 
@@ -225,7 +243,7 @@ def displayed(board, at, *, policy="strict"):
     return levels
 
 
-def snapshots(project, day, code, *, policy=None):
+def snapshots(project, day, code, *, policy=None, include_close=False):
     policy = quote_policy(project) if policy is None else policy
     path = project / "data/rss-panel/research.sqlite"
     start = datetime.combine(datetime.fromisoformat(day).date(), time(), shared.JST)
@@ -239,7 +257,15 @@ def snapshots(project, day, code, *, policy=None):
             )
             for seq, known_at, raw in rows:
                 at = shared.timestamp(known_at)
-                if not shared.session(at, day):
+                # Closing-auction prints arrive after their 15:30 event timestamp.
+                # Existing callers keep the intraday-only receipt window.
+                closing_window = (
+                    include_close
+                    and at is not None
+                    and at.date().isoformat() == day
+                    and time(15, 30) < at.time() <= time(15, 35)
+                )
+                if not shared.session(at, day) and not closing_window:
                     continue
                 ref = dict(
                     source=MODEL,

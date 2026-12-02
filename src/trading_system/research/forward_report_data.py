@@ -585,7 +585,194 @@ def _c_account(reader, plan, asof, required):
     return state, closed, fees, []
 
 
+def _shared_account(reader, plan, asof, required):
+    """Verify shared margin journal and adapt fills without replaying strategy logic."""
+    from .shared_c_orders import CAPITAL, VERSION
+
+    book = reader.project / "data/plan-forward/accounts" / plan["id"]
+    current = reader.read(book / "initial.json")
+    expected = dict(
+        strategy=VERSION,
+        initial_capital=CAPITAL,
+        account=dict(
+            last_mark=plan["start"], cash=float(CAPITAL), nav=float(CAPITAL), positions=[]
+        ),
+    )
+    if plan["capital"] != CAPITAL or plan["version"] != VERSION or current != expected:
+        raise ReportInputError("shared C initial account changed")
+    paths = [p for p in sorted((book / "sessions").glob("*/close.json")) if p.parent.name <= asof]
+    if [p.parent.name for p in paths] != list(required):
+        raise ReportInputError("shared C missing or extra session close")
+    lots, closed, fees, marks = {}, [], [], []
+    cash = float(CAPITAL)
+    for path in paths:
+        day = path.parent.name
+        close, decision = reader.read(path), reader.read(path.with_name("decision.json"))
+        previous_hash = logical_hash(current)
+        if (
+            close["strategy"] != VERSION
+            or decision["strategy"] != VERSION
+            or close["target"] != day
+            or decision["target"] != day
+            or decision["signal"] != current["account"]["last_mark"]
+            or close["previous_sha256"] != previous_hash
+            or decision["previous_sha256"] != previous_hash
+            or close["decision_sha256"] != logical_hash(decision)
+        ):
+            raise ReportInputError("shared C frozen decision or account chain changed")
+        _verify_shared_decision(decision, day, reader.now)
+        _stop(reader, path, close)
+        for fill in close["trades"]:
+            strategy, code, action = fill["strategy"], fill["code"], fill["action"]
+            if strategy not in {"D5-2", "B1-A"} or fill["date"] != day or not fill["paper_only"]:
+                raise ReportInputError("shared C invalid fill identity")
+            qty, price, paid_fee = (
+                number(fill["shares"]),
+                number(fill["price"]),
+                number(fill["fee"]),
+            )
+            if qty <= 0 or price <= 0:
+                raise ReportInputError("shared C invalid fill quantity or price")
+            same(paid_fee, 10 + qty * price * 0.0005, "shared C fill fee mismatch")
+            proof = [
+                p
+                for p in close["evidence"]
+                if p.get("strategy") == strategy
+                and p.get("code") == code
+                and p.get("action") == action
+                and p.get("event_at") == fill["event_at"]
+                and p.get("known_at") == fill["known_at"]
+                and p.get("modeled_fill_price") == price
+                and p.get("modeled_fill_shares") == qty
+            ]
+            if len(proof) != 1:
+                raise ReportInputError("shared C fill evidence missing or ambiguous")
+            key = strategy, code
+            fees.append(dict(date=day, fee=paid_fee))
+            if action == "BUY":
+                if key in lots:
+                    raise ReportInputError("shared C unmatched multiple entry lots")
+                lots[key] = fill
+                cash -= paid_fee
+            elif action == "SELL":
+                buy = lots.pop(key, None)
+                if buy is None or qty != number(buy["shares"]) or fill["entry_date"] != buy["date"]:
+                    raise ReportInputError("shared C sale cost basis unverified")
+                financed = number(buy["price"]) * qty
+                days = max(1, (date.fromisoformat(day) - date.fromisoformat(buy["date"])).days)
+                charge = number(fill["interest"])
+                same(
+                    charge,
+                    math.floor(financed * 0.028 * days / 365),
+                    "shared C calendar interest mismatch",
+                )
+                gross = price * qty - financed
+                net = number(fill["pnl"])
+                same(
+                    net,
+                    gross - number(buy["fee"]) - paid_fee - charge,
+                    "shared C net cost mismatch",
+                )
+                cash += gross - paid_fee - charge
+                closed.append(
+                    dict(
+                        code=code[:4],
+                        source_code=code,
+                        strategy=strategy,
+                        entry_date=buy["date"],
+                        exit_date=day,
+                        shares=qty,
+                        net=net,
+                        entry_price=number(buy["price"]),
+                        exit_price=price,
+                        fees=number(buy["fee"]) + paid_fee,
+                        interest=charge,
+                    )
+                )
+            else:
+                raise ReportInputError("shared C unknown fill action")
+        state = close["account"]
+        if state["last_mark"] != day:
+            raise ReportInputError("shared C mark date mismatch")
+        same(state["cash"], cash, "shared C cash P&L mismatch")
+        held = {(p["strategy"], p["code"]): p for p in state["positions"]}
+        if len(held) != len(state["positions"]) or held.keys() != lots.keys():
+            raise ReportInputError("shared C held lots and journal differ")
+        unrealized = 0.0
+        for key, pos in held.items():
+            buy = lots[key]
+            for field, source in (
+                ("shares", "shares"),
+                ("entry_price", "price"),
+                ("entry_fee", "fee"),
+            ):
+                same(pos[field], buy[source], "shared C held basis differs from journal")
+            if pos["entry_date"] != buy["date"]:
+                raise ReportInputError("shared C held entry date mismatch")
+            unrealized += (number(pos["last_known_close"]) - number(pos["entry_price"])) * number(
+                pos["shares"]
+            )
+        same(state["nav"], cash + unrealized, "shared C margin NAV mismatch")
+        marks.append(dict(date=day, realized=sum(t["net"] for t in closed), nav=state["nav"]))
+        current = close
+    state = deepcopy(current["account"])
+    state.update(
+        realized=sum(t["net"] for t in closed),
+        unrealized=number(state["nav"]) - number(state["cash"]),
+        _shared_hash=logical_hash(current),
+        margin_account=True,
+    )
+    return state, closed, fees, marks
+
+
+def _verify_shared_decision(decision, target, now):
+    _verify_decision(decision, target, allow_no_buy_late=True, now=now)
+    if decision["status"] == "ready":
+        deadline = datetime.fromisoformat(target + "T08:15:00+09:00")
+        if datetime.fromisoformat(decision["recorded_at"]) > deadline:
+            raise ReportInputError("shared C decision missed 08:15 deadline")
+    elif decision.get("d_orders") or decision.get("b_orders") or decision.get("picks"):
+        raise ReportInputError("shared C non-ready decision contains buys")
+
+
+def _shared_holdings(state, prices, master, asof):
+    holdings = []
+    for pos in sorted(state["positions"], key=lambda p: (p["code"], p["strategy"])):
+        code = pos["code"]
+        row = prices.get(code)
+        if row is None or row.get("Date") != asof or state["last_mark"] != asof:
+            raise ReportInputError(f"shared C holding close missing or stale: {code}")
+        price, shares, entry = number(row["C"]), number(pos["shares"]), number(pos["entry_price"])
+        same(price, pos["last_known_close"], "shared C saved close differs from official close")
+        cost, value = entry * shares, price * shares
+        holdings.append(
+            dict(
+                code=code[:4],
+                source_code=code,
+                strategy=pos["strategy"],
+                name=(master.get(code, {}).get("CoName") or "名称未確認") + " / " + pos["strategy"],
+                shares=shares,
+                entry_date=pos["entry_date"],
+                entry_price=entry,
+                current_price=price,
+                price_date=asof,
+                cost=cost,
+                market_value=value,
+                entry_fee=number(pos["entry_fee"]),
+                unrealized_jpy=value - cost,
+                unrealized_pct=(value / cost - 1) * 100,
+                note="買付費用はcashから控除済み。信用金利は決済時計上、未払金利は未控除",
+            )
+        )
+    total = sum(r["unrealized_jpy"] for r in holdings)
+    same(total, state["unrealized"], "shared C holdings unrealized mismatch")
+    same(number(state["cash"]) + total, state["nav"], "shared C holdings margin NAV mismatch")
+    return holdings
+
+
 def _holdings(state, plan, prices, master, asof):
+    if plan.get("adapter") == "shared_c_forward":
+        return _shared_holdings(state, prices, master, asof)
     result = []
     for code, pos in sorted(state["positions"].items()):
         if plan["adapter"] == "plan_a_forward":
@@ -635,8 +822,8 @@ def _next_stop(reader, plan, decision, target):
     switches = [book / "STOP"]
     if plan["id"] == "B" and plan.get("adapter") != "plan_b_v21":
         switches += [project / "data/a0-5-paper/STOP", project / "data/swing-forward/STOP"]
-    elif plan["id"] == "C":
-        switches += [project / "data/plan-forward/STOP"]
+    elif plan["id"] == "C" or plan.get("adapter") == "shared_c_forward":
+        switches += [project / "data/plan-forward/STOP", project / "data/swing-forward/STOP"]
     else:
         switches += [project / "data/swing-forward/STOP"]
     active = [reader.track(p).relative_to(project).as_posix() for p in switches if p.exists()]
@@ -712,6 +899,14 @@ def _planned(reader, plan, state, next_day, master):
             and decision["previous_sha256"] != state["_v21_hash"]
         ):
             raise ReportInputError("V21 next decision chain changed")
+        if plan.get("adapter") == "shared_c_forward":
+            if (
+                decision["strategy"] != plan["version"]
+                or decision["signal"] != state["last_mark"]
+                or decision["previous_sha256"] != state["_shared_hash"]
+            ):
+                raise ReportInputError("shared C next decision chain changed")
+            _verify_shared_decision(decision, next_day, reader.now)
         picks = decision.get("picks", [])
         reason = (
             decision.get("no_buy_reason")
@@ -726,16 +921,23 @@ def _planned(reader, plan, state, next_day, master):
     stopped_reason = _next_stop(reader, plan, decision, next_day)
     if stopped_reason:
         reason = stopped_reason
-    held = set(state["positions"])
+    shared = plan.get("adapter") == "shared_c_forward"
+    held = (
+        {(p["strategy"], p["code"]) for p in state["positions"]}
+        if shared
+        else set(state["positions"])
+    )
     rows = []
     for pick in picks:
         code = pick.get("code", pick.get("Code"))
-        already = code in held
+        already = (pick["strategy"], code) in held if shared else code in held
         rows.append(
             dict(
                 code=code[:4],
                 source_code=code,
-                name=pick.get("name") or master.get(code, {}).get("CoName") or "名称未確認",
+                name=(pick.get("name") or master.get(code, {}).get("CoName") or "名称未確認")
+                + (" / " + pick["strategy"] if shared else ""),
+                **({"strategy": pick["strategy"]} if shared else {}),
                 shares=number(pick.get("shares", pick.get("planned_shares", 100))),
                 prev_close=number(pick["prev_close"])
                 if pick.get("prev_close") is not None
@@ -793,6 +995,9 @@ def build_report_packet(project, asof, *, now=None):
     for key, spec in active.items():
         if key not in ids and spec.get("adapter") in ("plan_b_v21", "plan_c500"):
             ids = (*ids, key)
+    for key, spec in active.items():
+        if key not in ids and spec.get("adapter") == "shared_c_forward":
+            ids = (*ids, key)
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
     start = min(p["start"] for p in active.values())
@@ -845,6 +1050,8 @@ def build_report_packet(project, asof, *, now=None):
             loader = _b_account if key == "B" else _c_account if key == "C" else _a_account
             if plan.get("adapter") in ("plan_b_v21", "plan_c500"):
                 loader = _v21_account
+            elif plan.get("adapter") == "shared_c_forward":
+                loader = _shared_account
             state, closed, fees, _ = loader(reader, plan, asof, required)
             if key == "C":
                 close = reader.read(
@@ -853,7 +1060,9 @@ def build_report_packet(project, asof, *, now=None):
                 state["_native_hash"] = close["native_sha256"]
             holdings = _holdings(state, plan, prices, master, asof)
             for trade in closed:
-                trade["name"] = master.get(trade["source_code"], {}).get("CoName") or "名称未確認"
+                trade["name"] = (
+                    master.get(trade["source_code"], {}).get("CoName") or "名称未確認"
+                ) + (" / " + trade["strategy"] if plan.get("adapter") == "shared_c_forward" else "")
             cumulative, curve = 0.0, []
             byday = defaultdict(float)
             for trade in closed:
@@ -905,7 +1114,21 @@ def build_report_packet(project, asof, *, now=None):
                         plan_start=plan["start"],
                     )
                 )
+                if plan.get("adapter") == "shared_c_forward":
+                    metric["commission_fees_jpy"] = metric["fees"]
+                    metric["interest_jpy"] = sum(
+                        t["interest"] for t in closed if metric["start"] <= t["exit_date"] <= asof
+                    )
+                    metric["fees"] += metric["interest_jpy"]
                 periods[period] = metric
+            if plan.get("adapter") == "shared_c_forward":
+                row.update(
+                    margin_account=True,
+                    interest_jpy=sum(t["interest"] for t in closed),
+                    board_source_note="楽天RSSの市場約定値と受信板から模擬約定。連続約定気配Kは識別未確認。"
+                    "同じ市場時刻では売却先行を仮定。引けは事前に定めた数量のMOC全約定仮定で、"
+                    "実際の引け成立数量・自己約定実績は未確認。信用NAVはcash＋保有の含み損益。",
+                )
             row.update(
                 status="complete" if next_status == "complete" else "partial",
                 history_status="complete",
@@ -943,16 +1166,27 @@ def build_report_packet(project, asof, *, now=None):
             folder = reader.project / "data/plan-forward/accounts" / key / "sessions" / asof
             review_path = folder / "board-review.json"
             if (
-                plan.get("rakuten_from")
+                (plan.get("rakuten_from") or plan.get("adapter") == "shared_c_forward")
                 and not (folder / "close.json").exists()
                 and review_path.exists()
             ):
                 try:
-                    review = reader.read(review_path)["review"]
+                    raw_review = reader.read(review_path)
+                    review = (
+                        raw_review
+                        if plan.get("adapter") == "shared_c_forward"
+                        else raw_review["review"]
+                    )
                     decision = reader.read(folder / "decision.json")
                     if review["target"] == asof and review["decision_sha256"] == logical_hash(
                         decision
                     ):
+                        if plan.get("adapter") == "shared_c_forward":
+                            row["unresolved_board_evidence"] = review.get("evidence", [])
+                            row["issues"].append(
+                                "共通Cの約定判定を保留: " + str(review.get("reason"))
+                            )
+                            continue
                         row["unresolved_board_orders"] = review["orders"]
                         row["issues"].append(
                             f"楽天板で約定判定を保留した指示 {len(review['orders'])}件"

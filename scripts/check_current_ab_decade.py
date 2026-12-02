@@ -1,4 +1,4 @@
-"""Inspect the frozen A/B decade's local evidence without fetching or changing any account."""
+"""Inspect archived evidence for the frozen A/B or shared C decade."""
 
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def inspect(project, lab):
+def inspect(project, lab, plan="ab"):
     archive = project / "data/irbank_jsf"
     universe = read(archive / "universe.json")
     codes = set(universe["codes"]) | set(universe["boundary_only_codes"])
@@ -30,11 +30,24 @@ def inspect(project, lab):
             and state.get("pages")
         ):
             completed.add(state_path.stem)
-    input_path = lab / "runs/plan-b-v22-alloc-20261129-verified-inputs/inputs.json"
-    calendar = read(input_path)["calendar"]
+    if plan == "c":
+        start, end = "2016-12-02", "2026-12-02"
+        input_path = lab / "runs/plan-d-reversal-20261202/inputs/input.json"
+        if (
+            hashlib.sha256(input_path.read_bytes()).hexdigest()
+            != "b480e7ff25d26927c9d77416558f1e1a6f5b3df6c54469d8d4df3d3b7e24d5ce"
+        ):
+            raise ValueError("shared C calendar manifest changed")
+        calendar = read(input_path)["cal"]
+    elif plan == "ab":
+        start, end = START, END
+        input_path = lab / "runs/plan-b-v22-alloc-20261129-verified-inputs/inputs.json"
+        calendar = read(input_path)["calendar"]
+    else:
+        raise ValueError("unsupported decade")
     if calendar != sorted(set(calendar)):
         raise ValueError("invalid trading calendar")
-    left, right = calendar.index(START), calendar.index(END)
+    left, right = calendar.index(start), calendar.index(end)
     receipts = {}
     history = project / "data/free-market/jsf-history"
     for day in calendar[left - 1 : right]:
@@ -63,8 +76,8 @@ def inspect(project, lab):
         with_sources += all(pair)
         timely += all(any(datetime.fromisoformat(t) <= cutoff for _, t in group) for group in pair)
     return {
-        "start_close": START,
-        "end_close": END,
+        "start_close": start,
+        "end_close": end,
         "expected_sessions": right - left,
         "irbank_archive_codes": len(codes),
         "irbank_codes_with_terminal_pagination": len(codes & completed),
@@ -84,9 +97,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--lab", type=Path)
+    parser.add_argument("--plan", choices=("ab", "c"), default="ab")
     args = parser.parse_args()
     project_path = args.project.resolve()
     lab_path = args.lab or project_path.with_name(
         project_path.name + "トレード手法検討バックテスト用"
     )
-    print(json.dumps(inspect(project_path, lab_path), ensure_ascii=False, indent=2))
+    print(json.dumps(inspect(project_path, lab_path, args.plan), ensure_ascii=False, indent=2))

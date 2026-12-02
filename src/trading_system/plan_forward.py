@@ -85,6 +85,8 @@ def account_spec(plan):
         spec.update(
             hard_stop_loss_pct=plan["hard_stop_loss_pct"], execution_model=plan["execution_model"]
         )
+    if plan.get("adapter") == "shared_c_forward":
+        spec["execution_model"] = plan["execution_model"]
     return spec
 
 
