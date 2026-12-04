@@ -50,7 +50,7 @@ PRO_DAILY_LIMIT = 4000
 
 
 def scheduled_daily_cap(policy, day, start, through):
-    """Apply the dated Pro authorization without increasing the aggregate budget."""
+    """Apply the dated Pro daily authorization; aggregate authorization is separate."""
     schedule = policy["daily_schedule"]
     cap = schedule["max_data_requests"]
     if type(cap) is not int or not 1 <= cap <= STANDARD_DAILY_LIMIT:
@@ -78,7 +78,28 @@ def total_ceiling(policy):
     end = datetime.fromisoformat(policy["ends_before"])
     old_end = datetime.fromisoformat(renewed["ends_before"])
     authorized = datetime.fromisoformat(extension["authorized_at"])
-    ceiling = (end.date() - start).days * 1000
+    legacy_ceiling = (end.date() - start).days * STANDARD_DAILY_LIMIT
+    ceiling = legacy_ceiling
+    revision = extension.get("pro_budget_revision")
+    if revision is not None:
+        pro_from = date.fromisoformat(schedule["pro_from"])
+        revision_at = datetime.fromisoformat(revision["authorized_at"])
+        ceiling = (pro_from - start).days * STANDARD_DAILY_LIMIT + (
+            end.date() - pro_from
+        ).days * PRO_DAILY_LIMIT
+        if (
+            revision.get("authorized") is not True
+            or not revision.get("authorization")
+            or revision_at.utcoffset() is None
+            or revision_at >= end
+            or not start <= pro_from < end.date()
+            or revision.get("pro_from") != schedule["pro_from"]
+            or revision.get("ends_before") != policy["ends_before"]
+            or revision.get("prior_max_total_requests") != legacy_ceiling
+            or revision.get("max_total_requests") != ceiling
+            or schedule.get("max_data_requests") != STANDARD_DAILY_LIMIT
+        ):
+            raise ValueError("invalid_pro_budget_revision")
     if (
         policy.get("quota_accounting") != "data_only"
         or extension.get("authorized") is not True

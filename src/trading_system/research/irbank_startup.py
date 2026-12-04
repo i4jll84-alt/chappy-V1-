@@ -84,7 +84,10 @@ def assess(project, automation, moment=None):
     receipt = root / "daily" / due_day / "latest.json"
     if receipt.exists():
         saved = json.loads(receipt.read_bytes())
-        if saved.get("state") == "archive_complete":
+        if saved.get("state") == "archive_complete" and (
+            not policy.get("disclosures_acquisition", {}).get("enabled")
+            or saved.get("after", {}).get("policy_sha256") == current["policy_sha256"]
+        ):
             return {**report, "state": "archive_complete"}
         quota = saved.get("last_remote_usage", {})
         checked = datetime.fromisoformat(quota["checked_at"]) if quota.get("checked_at") else None
@@ -107,6 +110,8 @@ def check(project, automation, started, pid, *, moment=None, runner=None):
         raise ValueError("invalid_app_start")
     project = Path(project).resolve()
     root = project / "data/irbank_jsf"
+    if not daily.activate_pending_policy(root):
+        return {"state": "already_running", "reason": "policy_update_waiting_for_idle"}
     decision = assess(project, automation, moment)
     if decision["state"] != "due":
         return decision
@@ -116,6 +121,8 @@ def check(project, automation, started, pid, *, moment=None, runner=None):
         if decision["state"] != "due":
             return decision
         key = f"{pid}:{started.astimezone(UTC).isoformat()}:{decision['due_at']}"
+        if decision.get("policy_sha256"):
+            key += ":" + decision["policy_sha256"]
         status = folder / "status.json"
         previous = json.loads(status.read_bytes()) if status.exists() else {}
         if previous.get("attempt_key") == key and previous.get("state") in ("finished", "failed"):

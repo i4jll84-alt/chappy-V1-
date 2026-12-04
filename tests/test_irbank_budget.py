@@ -344,9 +344,7 @@ def test_pro_date_and_nine_batches(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("provider_limit", [1000, 4000, 5000])
 def test_pro_respects_provider_and_local_cap(tmp_path, provider_limit):
-    policy = paid_policy(tmp_path)
-    policy["daily_schedule"]["pro_from"] = "2026-12-05"
-    jsf.save(tmp_path / "acquisition-policy.json", policy)
+    pro_policy(tmp_path)
     day = "2026-12-05"
     used = min(provider_limit, 4000) - 1
     record(tmp_path, day, used)
@@ -373,5 +371,144 @@ def test_pro_respects_provider_and_local_cap(tmp_path, provider_limit):
         with pytest.raises(jsf.Halt, match="remote_daily_headroom"):
             client.get("7203", "2023-10-31")
         assert used == min(provider_limit, 4000)
+    finally:
+        client.close()
+
+
+def pro_policy(root):
+    policy = paid_policy(root)
+    policy["daily_schedule"]["pro_from"] = "2026-12-05"
+    policy["max_total_requests"] = 131000
+    policy["paid_extension"]["max_total_requests"] = 131000
+    policy["paid_extension"]["pro_budget_revision"] = {
+        "authorized": True,
+        "authorized_at": "2026-12-05T00:20:00+09:00",
+        "authorization": "User replaced 41000 ceiling with 4000/day from Dec5 through Jan3",
+        "pro_from": "2026-12-05",
+        "ends_before": policy["ends_before"],
+        "prior_max_total_requests": 41000,
+        "max_total_requests": 131000,
+    }
+    jsf.save(root / "acquisition-policy.json", policy)
+    return policy
+
+
+def test_pro_budget_revision_keeps_historical_cap_and_preserved_ledger(tmp_path):
+    policy = pro_policy(tmp_path)
+    assert budget.total_ceiling(policy) == 11 * 1000 + 30 * 4000 == 131000
+    before = daily.inspect(tmp_path, stamp("2026-12-04T23:59:59+09:00"))
+    assert before["daily_data_limit"] == 1000
+    record(tmp_path, "2026-12-05", 1000)
+    after = daily.inspect(tmp_path, stamp("2026-12-05T19:00:00+09:00"))
+    assert after["daily_data_limit"] == 4000
+    assert after["remaining_daily_data"] == 3000
+    assert after["authorized_period_data_attempts"] == 1200
+    assert after["preserved_prior_data_attempts"] == 1500
+    assert after["total_data_limit"] == 131000
+    with closing(sqlite3.connect(tmp_path / "requests.sqlite")) as db:
+        assert (
+            budget.prefix_proof(db, 2, "2026-11-24")
+            == policy["renewed_trial_budget"]["preserved_prior_ledger"]
+        )
+
+
+def test_pro_daily_change_alone_cannot_raise_period_budget(tmp_path):
+    policy = paid_policy(tmp_path)
+    policy["daily_schedule"]["pro_from"] = "2026-12-05"
+    assert budget.total_ceiling(policy) == 41000
+    policy["max_total_requests"] = 131000
+    policy["paid_extension"]["max_total_requests"] = 131000
+    with pytest.raises(ValueError, match="invalid_paid_extension"):
+        budget.total_ceiling(policy)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "authorized",
+        "authorized_at",
+        "authorization",
+        "pro_from",
+        "ends_before",
+        "prior_max_total_requests",
+        "max_total_requests",
+    ],
+)
+def test_pro_budget_revision_missing_authorization_fails_before_http(tmp_path, field):
+    policy = pro_policy(tmp_path)
+    policy["paid_extension"]["pro_budget_revision"].pop(field)
+    jsf.save(tmp_path / "acquisition-policy.json", policy)
+    with pytest.raises((ValueError, KeyError)):
+        daily.inspect(tmp_path, stamp("2026-12-05T19:00:00+09:00"))
+    with pytest.raises(jsf.Halt, match="invalid_acquisition_extension"):
+        make_client(tmp_path, stamp("2026-12-05T19:00:00+09:00"))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("authorized", False),
+        ("authorized_at", "2026-12-05T00:20:00"),
+        ("authorized_at", "2027-01-04T00:00:00+09:00"),
+        ("pro_from", "2026-12-04"),
+        ("ends_before", "2027-01-05T00:00:00+09:00"),
+        ("prior_max_total_requests", 10000),
+        ("max_total_requests", 164000),
+    ],
+)
+def test_pro_budget_revision_mismatch_fails_closed(tmp_path, field, value):
+    policy = pro_policy(tmp_path)
+    policy["paid_extension"]["pro_budget_revision"][field] = value
+    with pytest.raises(ValueError, match="invalid_pro_budget_revision"):
+        budget.total_ceiling(policy)
+
+
+def test_pro_budget_revision_keeps_prior_ledger_tamper_guard(tmp_path):
+    pro_policy(tmp_path)
+    with closing(sqlite3.connect(tmp_path / "requests.sqlite")) as db, db:
+        db.execute("UPDATE requests SET http_status=503 WHERE id=1")
+    with pytest.raises(ValueError, match="renewed_trial_prior_ledger_changed"):
+        daily.inspect(tmp_path, stamp("2026-12-05T19:00:00+09:00"))
+
+
+def test_pro_full_period_last_slot_and_unchanged_expiry(tmp_path):
+    from datetime import date, timedelta
+
+    pro_policy(tmp_path)
+    day = date(2026, 11, 24)
+    last = date(2027, 1, 3)
+    while day <= last:
+        count = 1000 if day < date(2026, 12, 5) else 4000
+        count -= 200 if day == date(2026, 11, 24) else 0
+        count -= 1 if day == last else 0
+        record(tmp_path, day.isoformat(), count)
+        day += timedelta(days=1)
+    now = stamp("2027-01-03T23:59:59+09:00")
+    before = daily.inspect(tmp_path, now)
+    assert before["state"] == "due"
+    assert before["authorized_period_data_attempts"] == 130999
+    assert before["remaining_daily_data"] == before["remaining_trial_data"] == 1
+    client = jsf.Client(
+        tmp_path,
+        "fixture",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+        pause=Mock(),
+        tick=lambda: now,
+    )
+    client.usage_day = now.date()
+    try:
+        assert client.send("data", "7203", "2021-11-19").status_code == 200
+    finally:
+        client.close()
+    after = daily.inspect(tmp_path, now)
+    assert after["authorized_period_data_attempts"] == 131000
+    assert after["state"] == "trial_budget_exhausted"
+    assert after["remaining_daily_data"] == after["remaining_trial_data"] == 0
+    assert daily.inspect(tmp_path, stamp("2027-01-04T00:00:00+09:00"))["state"] == "expired"
+    client, calls = make_client(tmp_path, stamp("2027-01-04T00:00:00+09:00"))
+    try:
+        with pytest.raises(jsf.Halt, match="outside_free_trial_window"):
+            client.get_resource("industries")
+        assert calls == []
     finally:
         client.close()

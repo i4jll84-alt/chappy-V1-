@@ -333,6 +333,9 @@ class Client:
         try:
             response = self.http.get(
                 "usage" if kind == "usage" else (endpoint or f"securities/{code}/jsf-margin-daily"),
+                headers={"Accept": "application/pdf"}
+                if kind == "data" and endpoint and endpoint.endswith("/pdf")
+                else None,
                 params=None
                 if kind == "usage"
                 else (params if endpoint else {"period": "1y", "to": end, "exchange": "XTKS"}),
@@ -372,7 +375,8 @@ class Client:
     def get_resource(self, endpoint, params=None, code=None, end=None):
         if not re.fullmatch(
             r"(securities|industries|financials|shareholders|"
-            r"securities/[0-9A-Z]{4}/(jsf-margin-daily|weekly-margin-balance))",
+            r"securities/[0-9A-Z]{4}/(jsf-margin-daily|weekly-margin-balance|disclosures)|"
+            r"disclosures/(S[A-Z0-9]{7}|[0-9]{14})/pdf)",
             endpoint,
         ):
             raise Halt("unsupported_archive_endpoint")

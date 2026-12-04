@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -91,6 +92,35 @@ def test_missing_request_ledger_never_resets_quota(tmp_path):
     assert not (root / "requests.sqlite").exists()
 
 
+def test_contract_revision_waits_for_both_existing_writers(tmp_path):
+    root = prepare(tmp_path)
+    path = root / "acquisition-policy.json"
+    before = path.read_bytes()
+    revised = json.loads(before)
+    revised["scope"] = "updated archive"
+    pending = root / "acquisition-policy.pending.json"
+    jsf.save(pending, {"replaces_sha256": hashlib.sha256(before).hexdigest(), "policy": revised})
+    for lock in ("daily-dispatch", "dispatch"):
+        with daily.single_writer(root / lock):
+            assert not daily.activate_pending_policy(root)
+            assert path.read_bytes() == before and pending.exists()
+    assert daily.activate_pending_policy(root)
+    assert json.loads(path.read_bytes()) == revised
+    assert not pending.exists()
+    assert daily.activate_pending_policy(root)
+
+
+def test_contract_revision_preserves_intervening_policy_edit(tmp_path):
+    root = prepare(tmp_path)
+    path = root / "acquisition-policy.json"
+    before = path.read_bytes()
+    pending = root / "acquisition-policy.pending.json"
+    jsf.save(pending, {"replaces_sha256": "0" * 64, "policy": {}})
+    with pytest.raises(jsf.Halt, match="pending_policy_source_changed"):
+        daily.activate_pending_policy(root)
+    assert path.read_bytes() == before and pending.exists()
+
+
 def test_wrapper_resumes_three_bounded_batches_to_daily_1000(tmp_path, monkeypatch):
     root = prepare(tmp_path)
     monkeypatch.setattr(jsf, "now", stamp)
@@ -141,6 +171,79 @@ def test_error_is_not_retried_as_a_fresh_daily_allowance(tmp_path, monkeypatch):
     result = daily.run(tmp_path)
     assert result["state"] == "needs_attention" and result["reason"] == "repeated_429"
     blocked.assert_called_once()
+
+
+def test_authorized_disclosures_follow_required_jsf_and_precede_legacy_extras(
+    tmp_path, monkeypatch
+):
+    from trading_system.research import (
+        irbank_disclosures,
+        irbank_layers,
+        irbank_priority,
+        irbank_supplement,
+    )
+
+    root = prepare(tmp_path)
+    path = root / "acquisition-policy.json"
+    policy = json.loads(path.read_bytes())
+    policy.update(
+        prioritize_full_jsf_history=True,
+        supplementary_acquisition={"enabled": True, "authorized_at": stamp().isoformat()},
+        disclosures_acquisition={"enabled": True, "authorized_at": stamp().isoformat()},
+    )
+    jsf.save(path, policy)
+    monkeypatch.setattr(jsf, "now", stamp)
+    monkeypatch.setattr(irbank_priority, "enabled", lambda root: True)
+    seen = []
+
+    def record_phase(project, root, limit, phase):
+        seen.append(phase)
+        return dict(state="complete", requests_this_run=0, remaining=0, errors=0, empty=0)
+
+    for mod in (jsf, irbank_disclosures, irbank_layers, irbank_supplement):
+        monkeypatch.setattr(mod, "run", record_phase)
+    assert daily.run(tmp_path)["state"] == "archive_complete"
+    assert seen == [
+        "history",
+        "first5_required",
+        "history_required",
+        "first5",
+        *irbank_disclosures.PHASES[:-1],
+        "supply_inventory",
+        "masters",
+        "financials",
+        "layer_share_gaps",
+        irbank_disclosures.PHASES[-1],
+        "weekly",
+        "shareholders",
+    ]
+
+
+def test_disclosure_requests_use_one_shared_quota_and_pdf_accept(tmp_path):
+    root = prepare(tmp_path)
+    seen = []
+
+    def serve(request):
+        seen.append((request.url.path, request.headers["accept"]))
+        if request.url.path.endswith("/usage"):
+            return httpx.Response(200, json={"limit": 1000, "used": 0, "remaining": 1000})
+        return httpx.Response(
+            200, content=b"%PDF-1.5" if request.url.path.endswith("/pdf") else b"{}"
+        )
+
+    client = jsf.Client(
+        root, "fixture", transport=httpx.MockTransport(serve), tick=stamp, pause=Mock()
+    )
+    try:
+        client.get_resource("securities/130A/disclosures", {"limit": 100}, code="130A")
+        client.get_resource("disclosures/20261201123456/pdf")
+        client.get_resource("disclosures/S100AB34/pdf")
+        with pytest.raises(jsf.Halt, match="unsupported_archive_endpoint"):
+            client.get_resource("disclosures/../usage")
+        assert daily.inspect(root, stamp())["daily_data_attempts"] == 3
+        assert [accept for path, accept in seen if path.endswith("/pdf")] == ["application/pdf"] * 2
+    finally:
+        client.close()
 
 
 def test_trial_total_stops_on_data_attempts_even_if_usage_succeeds(tmp_path):

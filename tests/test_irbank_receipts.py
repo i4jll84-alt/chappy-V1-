@@ -8,6 +8,24 @@ from trading_system.research import irbank_receipts as receipts
 DAY = date(2026, 11, 27)
 
 
+def test_partial_document_coverage_is_visible_after_queue_drains(tmp_path):
+    batch = {
+        "state": "complete",
+        "phase": "disclosure_buybacks",
+        "requests_this_run": 4,
+        "empty": 0,
+        "remaining": 0,
+        "errors": 0,
+        "unavailable": 1,
+        "quarantined": 2,
+    }
+    store(tmp_path, "210000-000000", state="archive_complete", batches=[batch])
+    (result,) = receipts.inspect_day(tmp_path, DAY)
+    assert result["status"] == "partial"
+    assert result["batch_unavailable"] == [1]
+    assert result["batch_quarantined"] == [2]
+
+
 def store(root, run, *, log=True, receipt=True, **change):
     folder = root / DAY.isoformat()
     folder.mkdir(parents=True, exist_ok=True)

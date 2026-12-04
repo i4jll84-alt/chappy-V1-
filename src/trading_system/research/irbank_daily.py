@@ -1,6 +1,7 @@
 """Daily, authorization-bounded IRBANK archival in the configured research order."""
 
 import argparse
+import hashlib
 import json
 import sqlite3
 from contextlib import closing, redirect_stdout
@@ -14,10 +15,45 @@ from . import irbank_jsf as jsf
 from .irbank_first5 import safe_check
 
 
+def activate_pending_policy(root):
+    """Switch a staged policy between runs while both archival writers are idle."""
+    pending = root / "acquisition-policy.pending.json"
+    if not pending.is_file():
+        return True
+    try:
+        with single_writer(root / "daily-dispatch"), single_writer(root / "dispatch"):
+            if not pending.is_file():
+                return True
+            change = json.loads(pending.read_bytes())
+            path = root / "acquisition-policy.json"
+            current = path.read_bytes()
+            policy = change["policy"]
+            if json.loads(current) != policy:
+                if hashlib.sha256(current).hexdigest() != change["replaces_sha256"]:
+                    raise jsf.Halt("pending_policy_source_changed")
+                from .irbank_budget import data_totals, total_ceiling
+
+                total_ceiling(policy)
+                with closing(
+                    sqlite3.connect(
+                        (root / "requests.sqlite").resolve().as_uri() + "?mode=ro", uri=True
+                    )
+                ) as db:
+                    data_totals(policy, db)
+                jsf.save(path, policy)
+            pending.unlink()
+    except ValueError as exc:
+        if str(exc) == "broker_state_already_open":
+            return False
+        raise
+    return True
+
+
 def inspect(root, stamp=None):
     root = Path(root)
     stamp = (stamp or jsf.now()).astimezone(jsf.JST)
-    policy = json.loads((root / "acquisition-policy.json").read_bytes())
+    raw_policy = (root / "acquisition-policy.json").read_bytes()
+    policy = json.loads(raw_policy)
     if policy.get("quota_accounting") != "data_only":
         raise jsf.Halt("daily_requires_data_only_accounting")
     from .irbank_budget import scheduled_daily_cap, total_ceiling
@@ -68,6 +104,8 @@ def inspect(root, stamp=None):
         "state": state,
         "date": day,
         "checked_at": stamp.isoformat(),
+        "policy_sha256": hashlib.sha256(raw_policy).hexdigest(),
+        "policy_update_pending": (root / "acquisition-policy.pending.json").is_file(),
         "first_date": start.isoformat(),
         "last_date": through.isoformat(),
         "ends_before": ends.isoformat(),
@@ -89,6 +127,8 @@ def inspect(root, stamp=None):
 def run(project):
     project = Path(project).resolve()
     root = project / "data/irbank_jsf"
+    if not activate_pending_policy(root):
+        return {"state": "already_running", "reason": "policy_update_waiting_for_idle"}
     first = inspect(root)
     if first["state"] != "due":
         return {**first, "comparison": safe_check(project)}
@@ -130,6 +170,30 @@ def run(project):
         if policy.get("prioritize_full_jsf_history") is True:
             phases.remove("history")
             phases.insert(0, "history")
+        disclosures = policy.get("disclosures_acquisition", {})
+        if disclosures.get("enabled"):
+            from . import irbank_disclosures, irbank_layers
+
+            if (
+                policy.get("prioritize_full_jsf_history") is not True
+                or not supplement.get("enabled")
+                or not disclosures.get("authorized_at")
+            ):
+                raise jsf.Halt("disclosure_priority_authorization_required")
+            phases = [
+                "history",
+                "first5_required",
+                "history_required",
+                "first5",
+                *irbank_disclosures.PHASES[:-1],
+                "supply_inventory",
+                "masters",
+                "financials",
+                "layer_share_gaps",
+                irbank_disclosures.PHASES[-1],
+                "weekly",
+                "shareholders",
+            ]
         phase_index = 0
         phase = phases[phase_index]
         # Each data attempt can need its own usage read, plus a final usage read.
@@ -144,7 +208,11 @@ def run(project):
                 break
             with (folder / (stamp + ".stdout.log")).open("a", encoding="utf-8") as log:
                 with redirect_stdout(log):
-                    if supplement.get("enabled") and phase in irbank_supplement.PHASES:
+                    if phase in ("supply_inventory", "layer_share_gaps"):
+                        batch = irbank_layers.run(project, root, jsf.HTTP_BATCH_LIMIT, phase)
+                    elif disclosures.get("enabled") and phase in irbank_disclosures.PHASES:
+                        batch = irbank_disclosures.run(project, root, jsf.HTTP_BATCH_LIMIT, phase)
+                    elif supplement.get("enabled") and phase in irbank_supplement.PHASES:
                         batch = irbank_supplement.run(project, root, jsf.HTTP_BATCH_LIMIT, phase)
                     else:
                         batch = jsf.run(project, root, jsf.HTTP_BATCH_LIMIT, phase)

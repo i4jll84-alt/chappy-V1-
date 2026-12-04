@@ -6,6 +6,8 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from . import irbank_disclosures
+
 JST = timezone(timedelta(hours=9))
 RUN_FILE = re.compile(r"([0-9]{6}-[0-9]{6})(\.stdout\.log|\.json)")
 OUTCOMES = {
@@ -26,6 +28,9 @@ PHASES = {
     "weekly",
     "financials",
     "shareholders",
+    "supply_inventory",
+    "layer_share_gaps",
+    *irbank_disclosures.PHASES,
 }
 REASONS = {
     "remote_daily_headroom",
@@ -119,6 +124,8 @@ def describe(receipt, day):
     empty = [count(b["empty"]) for b in batches]
     errors = [count(b["errors"]) for b in batches]
     remaining = [count(b["remaining"]) for b in batches]
+    unavailable = [count(b.get("unavailable", 0)) for b in batches]
+    quarantined = [count(b.get("quarantined", 0)) for b in batches]
     phases = [b.get("phase") for b in batches]
     if any(phase is not None and phase not in PHASES for phase in phases):
         raise ValueError("unrecognized acquisition phase")
@@ -149,7 +156,12 @@ def describe(receipt, day):
         or any(b["state"] == "failed" for b in batches)
     ):
         status = "error"
-    elif outcome == "day_changed" or state in {"already_running", "disabled"}:
+    elif (
+        outcome == "day_changed"
+        or state in {"already_running", "disabled"}
+        or any(quarantined)
+        or (outcome == "archive_complete" and any(unavailable))
+    ):
         status = "partial"
     reason = receipt.get("reason")
     local, remote = quotas(receipt, after_day, end)
@@ -167,6 +179,8 @@ def describe(receipt, day):
         "batch_empty": empty,
         "batch_errors": errors,
         "batch_remaining": remaining,
+        "batch_unavailable": unavailable,
+        "batch_quarantined": quarantined,
         "comparison": state,
         "branches": branches,
     }
