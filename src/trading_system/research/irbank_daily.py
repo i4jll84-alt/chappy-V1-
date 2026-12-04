@@ -5,7 +5,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing, redirect_stdout
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from math import ceil
 from pathlib import Path
 
@@ -124,6 +124,34 @@ def inspect(root, stamp=None):
     }
 
 
+def disclosure_outlook(root, policy, inventory):
+    """Estimate document capacity when all issuer-list cursors have been processed."""
+    from .irbank_budget import scheduled_daily_cap
+
+    status = inspect(root)
+    day = date.fromisoformat(status["date"])
+    start = date.fromisoformat(status["first_date"])
+    through = date.fromisoformat(status["last_date"])
+    cap = status["remaining_daily_data"] if day <= through else 0
+    for delta in range(1, (through - day).days + 1):
+        cap += scheduled_daily_cap(policy, day + timedelta(days=delta), start, through)
+    cap = min(cap, status["remaining_authorized_data"])
+    pending = inventory["pending_documents_by_phase"]
+    return {
+        "checked_at": status["checked_at"],
+        "last_date": through.isoformat(),
+        "list_pages": inventory["pages"],
+        "unavailable_codes": inventory["unavailable"],
+        "quarantined_codes": inventory["quarantined"],
+        "pending_pdfs_by_phase": pending,
+        "pending_unique_pdfs": sum(pending.values()),
+        "max_remaining_data_requests": cap,
+        "headroom_after_one_attempt_per_pending_pdf": cap - sum(pending.values()),
+        "other_requirements": "Share gaps, legacy supplements, retries and shared provider usage.",
+        "full_coverage_verified": False,
+    }
+
+
 def run(project):
     project = Path(project).resolve()
     root = project / "data/irbank_jsf"
@@ -217,6 +245,10 @@ def run(project):
                     else:
                         batch = jsf.run(project, root, jsf.HTTP_BATCH_LIMIT, phase)
             report["batches"].append({"phase": phase, **batch})
+            if phase == "disclosure_list" and batch.get("pending_documents_by_phase") is not None:
+                outlook = disclosure_outlook(root, policy, batch)
+                report["disclosure_outlook"] = outlook
+                jsf.save(root / "disclosures/quota-outlook.json", outlook)
             reason = batch.get("reason")
             if batch["state"] == "complete":
                 if phase_index + 1 < len(phases):

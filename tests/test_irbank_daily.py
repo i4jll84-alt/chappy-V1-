@@ -246,6 +246,28 @@ def test_disclosure_requests_use_one_shared_quota_and_pdf_accept(tmp_path):
         client.close()
 
 
+def test_list_outlook_counts_remaining_days_once_and_keeps_unavailable_separate(
+    tmp_path, monkeypatch
+):
+    root = prepare(tmp_path)
+    monkeypatch.setattr(jsf, "now", lambda: stamp("2026-11-29T22:00:00+09:00"))
+    record(root, "2026-11-29", 400)
+    policy = json.loads((root / "acquisition-policy.json").read_bytes())
+    outlook = daily.disclosure_outlook(
+        root,
+        policy,
+        {
+            "pending_documents_by_phase": {"buybacks": 2000, "other": 300},
+            "pages": 600,
+            "unavailable": 4,
+            "quarantined": 1,
+        },
+    )
+    assert outlook["max_remaining_data_requests"] == 2600
+    assert outlook["headroom_after_one_attempt_per_pending_pdf"] == 300
+    assert outlook["unavailable_codes"] == 4 and outlook["quarantined_codes"] == 1
+
+
 def test_trial_total_stops_on_data_attempts_even_if_usage_succeeds(tmp_path):
     root = prepare(tmp_path, total=4)
     record(root, "2026-11-22", 2)
