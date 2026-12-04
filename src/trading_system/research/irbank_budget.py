@@ -45,6 +45,25 @@ def data_totals(policy, db):
     }
 
 
+STANDARD_DAILY_LIMIT = 1000
+PRO_DAILY_LIMIT = 4000
+
+
+def scheduled_daily_cap(policy, day, start, through):
+    """Apply the dated Pro authorization without increasing the aggregate budget."""
+    schedule = policy["daily_schedule"]
+    cap = schedule["max_data_requests"]
+    if type(cap) is not int or not 1 <= cap <= STANDARD_DAILY_LIMIT:
+        raise ValueError("invalid_daily_schedule")
+    if "pro_from" in schedule:
+        pro_from = date.fromisoformat(schedule["pro_from"])
+        if not policy.get("paid_extension") or not start <= pro_from <= through:
+            raise ValueError("invalid_pro_schedule")
+        if pro_from <= day <= through:
+            return PRO_DAILY_LIMIT
+    return cap
+
+
 def total_ceiling(policy):
     """Only an explicit paid extension may lift the legacy ten-day ceiling."""
     extension = policy.get("paid_extension")

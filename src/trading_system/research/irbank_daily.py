@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import closing, redirect_stdout
 from datetime import date, datetime
+from math import ceil
 from pathlib import Path
 
 from trading_system.brokers.locking import single_writer
@@ -19,7 +20,7 @@ def inspect(root, stamp=None):
     policy = json.loads((root / "acquisition-policy.json").read_bytes())
     if policy.get("quota_accounting") != "data_only":
         raise jsf.Halt("daily_requires_data_only_accounting")
-    from .irbank_budget import total_ceiling
+    from .irbank_budget import scheduled_daily_cap, total_ceiling
 
     ceiling = total_ceiling(policy)
     schedule = policy["daily_schedule"]
@@ -31,14 +32,16 @@ def inspect(root, stamp=None):
         begins.utcoffset() is None
         or ends.utcoffset() is None
         or not begins.date() <= start <= through <= ends.date()
-        or type(schedule["max_data_requests"]) is not int
-        or not 1 <= schedule["max_data_requests"] <= 1000
         or type(policy["max_total_requests"]) is not int
         or not 1 <= policy["max_total_requests"] <= ceiling
         or type(policy.get("initial_data_requests")) is not int
         or not 0 <= policy["initial_data_requests"] <= policy["initial_requests"]
     ):
         raise jsf.Halt("invalid_daily_policy")
+    try:
+        cap = scheduled_daily_cap(policy, stamp.date(), start, through)
+    except (TypeError, ValueError) as exc:
+        raise jsf.Halt("invalid_daily_policy") from exc
     day = stamp.date().isoformat()
     # Read-only: a missing request ledger must never reset the allowance.
     with closing(
@@ -59,7 +62,7 @@ def inspect(root, stamp=None):
         state = "not_started"
     elif totals["budget"] >= policy["max_total_requests"]:
         state = "trial_budget_exhausted"
-    elif daily >= schedule["max_data_requests"]:
+    elif daily >= cap:
         state = "daily_quota_reached"
     return {
         "state": state,
@@ -70,9 +73,9 @@ def inspect(root, stamp=None):
         "ends_before": ends.isoformat(),
         "daily_data_attempts": daily,
         "total_data_attempts": total,
-        "daily_data_limit": schedule["max_data_requests"],
+        "daily_data_limit": cap,
         "total_data_limit": policy["max_total_requests"],
-        "remaining_daily_data": max(0, schedule["max_data_requests"] - daily),
+        "remaining_daily_data": max(0, cap - daily),
         "trial_data_attempts": totals["budget"],
         "preserved_prior_data_attempts": totals["prior"],
         "trial_budget_start": totals["start"],
@@ -129,7 +132,9 @@ def run(project):
             phases.insert(0, "history")
         phase_index = 0
         phase = phases[phase_index]
-        for _ in range(len(phases) + 6):
+        # Each data attempt can need its own usage read, plus a final usage read.
+        batch_limit = max(6, ceil((2 * first["daily_data_limit"] + 1) / jsf.HTTP_BATCH_LIMIT))
+        for _ in range(len(phases) + batch_limit):
             current = inspect(root)
             if current["state"] != "due":
                 report["state"] = current["state"]
@@ -137,13 +142,12 @@ def run(project):
             if current["date"] != day:
                 report.update(state="day_changed", reason="resume_on_next_scheduled_run")
                 break
-            # Retain the original per-process ceiling of 950 HTTP attempts.
             with (folder / (stamp + ".stdout.log")).open("a", encoding="utf-8") as log:
                 with redirect_stdout(log):
                     if supplement.get("enabled") and phase in irbank_supplement.PHASES:
-                        batch = irbank_supplement.run(project, root, 950, phase)
+                        batch = irbank_supplement.run(project, root, jsf.HTTP_BATCH_LIMIT, phase)
                     else:
-                        batch = jsf.run(project, root, 950, phase)
+                        batch = jsf.run(project, root, jsf.HTTP_BATCH_LIMIT, phase)
             report["batches"].append({"phase": phase, **batch})
             reason = batch.get("reason")
             if batch["state"] == "complete":

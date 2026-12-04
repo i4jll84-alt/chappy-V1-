@@ -79,7 +79,7 @@ def assess(project, automation, moment=None):
     due_day = due.date().isoformat()
     report = {**current, "due_at": due.isoformat()}
     previous_day = daily.inspect(root, due)
-    if previous_day["daily_data_attempts"] >= current["daily_data_limit"]:
+    if previous_day["daily_data_attempts"] >= previous_day["daily_data_limit"]:
         return {**report, "state": "scheduled_quota_already_met"}
     receipt = root / "daily" / due_day / "latest.json"
     if receipt.exists():

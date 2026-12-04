@@ -22,7 +22,8 @@ $irTimer.Repetition.StopAtDurationEnd = $false
 $irLogon = New-ScheduledTaskTrigger -AtLogOn -User $irUser
 $irLogon.EndBoundary = $irExpiry.ToString('yyyy-MM-ddTHH:mm:sszzz')
 $irPrincipal = New-ScheduledTaskPrincipal -UserId $irUser -LogonType Interactive -RunLevel Limited
-$irSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)
+$irExecutionHours = if ($irPolicy.daily_schedule.pro_from) { 5 } else { 2 }
+$irSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours $irExecutionHours) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DeleteExpiredTaskAfter (New-TimeSpan -Days 1)
 $irTask = New-ScheduledTask -Action $irAction -Trigger @($irTimer, $irLogon) -Principal $irPrincipal -Settings $irSettings -Description 'Resume a missed IRBANK run at the configured JST time when Codex desktop is available; preserve daily quota and authorized acquisition deadline.'
 if ($Preview) {
     [pscustomobject]@{
@@ -32,6 +33,7 @@ if ($Preview) {
         User=$irUser; LogonType=$irPrincipal.LogonType.ToString(); RunLevel=$irPrincipal.RunLevel.ToString()
         MultipleInstances=$irSettings.MultipleInstances.ToString()
         StartWhenAvailable=$irSettings.StartWhenAvailable; WakeToRun=$irSettings.WakeToRun
+        ExecutionTimeLimit=$irSettings.ExecutionTimeLimit
         DeleteExpiredTaskAfter=$irSettings.DeleteExpiredTaskAfter
     } | ConvertTo-Json
     exit 0

@@ -305,3 +305,73 @@ def test_missing_paid_authorization_cannot_extend_dates_with_lower_budget(tmp_pa
         daily.inspect(tmp_path, stamp("2026-12-04T21:00:00+09:00"))
     with pytest.raises(jsf.Halt, match="invalid_acquisition_extension"):
         make_client(tmp_path, stamp("2026-12-04T21:00:00+09:00"))
+
+
+def test_pro_date_and_nine_batches(tmp_path, monkeypatch):
+    policy = paid_policy(tmp_path)
+    policy["daily_schedule"]["pro_from"] = "2026-12-05"
+    jsf.save(tmp_path / "acquisition-policy.json", policy)
+    day = "2026-12-05"
+    assert daily.inspect(tmp_path, stamp("2026-12-04T23:59:59+09:00"))["daily_data_limit"] == 1000
+    assert daily.inspect(tmp_path, stamp("2026-12-05T00:00:00+09:00"))["daily_data_limit"] == 4000
+    project = tmp_path / "project"
+    root = project / "data/irbank_jsf"
+    root.parent.mkdir(parents=True)
+    root.mkdir()
+    for name in ("acquisition-policy.json", "requests.sqlite"):
+        (root / name).write_bytes((tmp_path / name).read_bytes())
+    monkeypatch.setattr(jsf, "now", lambda: stamp(f"{day}T19:00:00+09:00"))
+    calls = []
+
+    def batch(project, root, limit, phase):
+        left = daily.inspect(root)["remaining_daily_data"]
+        used = min(left, limit // 2)
+        calls.append(used)
+        record(root, day, used)
+        return {
+            "state": "stopped",
+            "reason": "run_request_limit" if used < left else "remote_daily_headroom",
+            "requests_this_run": 2 * used + (used == left),
+        }
+
+    monkeypatch.setattr(jsf, "run", batch)
+    result = daily.run(project)
+    assert calls == [475] * 8 + [200]
+    assert result["data_attempts_this_execution"] == 4000
+    assert result["state"] == "daily_quota_reached"
+    assert result["after"]["total_data_limit"] == 41000
+
+
+@pytest.mark.parametrize("provider_limit", [1000, 4000, 5000])
+def test_pro_respects_provider_and_local_cap(tmp_path, provider_limit):
+    policy = paid_policy(tmp_path)
+    policy["daily_schedule"]["pro_from"] = "2026-12-05"
+    jsf.save(tmp_path / "acquisition-policy.json", policy)
+    day = "2026-12-05"
+    used = min(provider_limit, 4000) - 1
+    record(tmp_path, day, used)
+
+    def serve(request):
+        nonlocal used
+        if request.url.path.endswith("/usage"):
+            return httpx.Response(
+                200,
+                json={"limit": provider_limit, "used": used, "remaining": provider_limit - used},
+            )
+        used += 1
+        return httpx.Response(200, json={})
+
+    client = jsf.Client(
+        tmp_path,
+        "fixture",
+        transport=httpx.MockTransport(serve),
+        pause=Mock(),
+        tick=lambda: stamp(f"{day}T19:00:00+09:00"),
+    )
+    try:
+        client.get("7203", "2023-10-31")
+        with pytest.raises(jsf.Halt, match="remote_daily_headroom"):
+            client.get("7203", "2023-10-31")
+        assert used == min(provider_limit, 4000)
+    finally:
+        client.close()

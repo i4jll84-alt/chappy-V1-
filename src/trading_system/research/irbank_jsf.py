@@ -16,6 +16,9 @@ import httpx
 from trading_system.brokers.locking import single_writer
 from trading_system.storage.store import atomic_write
 
+from .irbank_budget import STANDARD_DAILY_LIMIT, scheduled_daily_cap
+
+HTTP_BATCH_LIMIT = 950
 JST = ZoneInfo("Asia/Tokyo")
 BASE_URL = "https://api.irbank.net/v1/"
 BALANCES = ("loan_balance", "stock_loan_balance", "net_balance")
@@ -176,7 +179,7 @@ class Archive:
 
 class Client:
     def __init__(self, root, key, max_requests=950, *, transport=None, pause=time.sleep, tick=now):
-        if not 1 <= max_requests <= 950:
+        if not 1 <= max_requests <= HTTP_BATCH_LIMIT:
             raise ValueError("max_requests_must_be_1_to_950")
         self.root, self.pause, self.tick = Path(root), pause, tick
         self.root.mkdir(parents=True, exist_ok=True)
@@ -241,17 +244,14 @@ class Client:
             try:
                 start = date.fromisoformat(schedule["from"])
                 through = date.fromisoformat(schedule["through"])
-                cap = schedule["max_data_requests"]
+                target = date.fromisoformat(day)
+                cap = scheduled_daily_cap(self.policy, target, start, through)
             except (KeyError, ValueError, TypeError) as exc:
                 raise Halt("invalid_daily_schedule") from exc
-            if (
-                type(cap) is not int
-                or not 1 <= cap <= 1000
-                or not self.starts.date() <= start <= through <= self.ends.date()
-            ):
+            if not self.starts.date() <= start <= through <= self.ends.date():
                 raise Halt("invalid_daily_schedule")
-            if start <= date.fromisoformat(day) <= through:
-                extension = {"baseline_data_attempts": 0, "max_additional_data_attempts": cap}
+            if start <= target <= through:
+                return cap
         if extension is None:
             return None
         if not isinstance(extension, dict):
@@ -388,7 +388,9 @@ class Client:
             ):
                 self.refresh_usage()
             reserve = 50 if extra_cap is None else 0
-            remote_cap = min(1000, self.quota["limit"]) - reserve
+            remote_cap = (
+                min(max(STANDARD_DAILY_LIMIT, extra_cap or 0), self.quota["limit"]) - reserve
+            )
             if (
                 self.quota["remaining"] - self.since_usage <= reserve
                 or self.quota["used"] + self.since_usage >= remote_cap
