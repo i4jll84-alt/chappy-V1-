@@ -305,7 +305,7 @@ def observe(project, now, config):
     )
 
 
-def scheduled(project, clock=lambda: datetime.now(policy.JST)):
+def _scheduled(project, clock=lambda: datetime.now(policy.JST)):
     moment = clock()
     day = moment.date().isoformat()
     config = policy.settings(project)
@@ -323,7 +323,10 @@ def scheduled(project, clock=lambda: datetime.now(policy.JST)):
     keys = [
         key for key in active(project, dates[-1]) if not decision_path(project, key, day).is_file()
     ]
-    if not keys:
+    e_pending = (project / "config/plan-e-v1.json").is_file() and not (
+        project / "data/plan-forward/accounts/E/sessions" / day / "decision.json"
+    ).is_file()
+    if not keys and not e_pending:
         return "frozen"
     cutoff = policy.cutoff_at(project, day)
     slots = [s for s in config["fetch_times"] if s <= moment.strftime("%H:%M")]
@@ -334,7 +337,7 @@ def scheduled(project, clock=lambda: datetime.now(policy.JST)):
     if moment < cutoff:
         scheduled_at = datetime.fromisoformat(day + "T" + slot + ":00+09:00")
         acquire(project, day, dates, scheduled_at, slot, cutoff, clock)
-    if "C_SHARED" in keys and clock() < cutoff:
+    if (e_pending or "C_SHARED" in keys) and clock() < cutoff:
         from trading_system.research.shared_c_inputs import capture_public
 
         notice = policy.journal(project, day) / "shared-c-jpx.json"
@@ -345,7 +348,7 @@ def scheduled(project, clock=lambda: datetime.now(policy.JST)):
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 info = {"status": "unavailable", "error": type(exc).__name__}
             save(notice, dict(info, checked_at=clock().isoformat()))
-    report = run_due(project, account_ids=keys)
+    report = run_due(project, account_ids=keys) if keys else {"status": "ok", "plans": {}}
     finish = clock()
     end_io = io_bytes()
     stats = dict(
@@ -370,6 +373,16 @@ def scheduled(project, clock=lambda: datetime.now(policy.JST)):
     ):
         raise RuntimeError("paper_decision_pending")
     return report["status"]
+
+
+def scheduled(project, clock=lambda: datetime.now(policy.JST)):
+    from trading_system.research import plan_e_forward
+
+    try:
+        return _scheduled(project, clock)
+    finally:
+        if clock().time() >= time(8, 15):
+            plan_e_forward.scheduled(project, now=clock())
 
 
 if __name__ == "__main__":

@@ -28,7 +28,11 @@ def board_accounts(project):
 
 
 def enabled(project):
-    return bool(board_accounts(project) or _shared_enabled(project))
+    return bool(
+        board_accounts(project)
+        or _shared_enabled(project)
+        or (project / "config/plan-e-v1.json").is_file()
+    )
 
 
 def _shared_enabled(project):
@@ -91,6 +95,10 @@ def capture_codes(project, day):
         if any(not isinstance(c, str) or not re.fullmatch(r"[0-9][0-9A-Z]{3}0", c) for c in extra):
             raise ValueError("shared_c_invalid_board_symbol")
         urgent.extend(c[:4] for c in extra)
+    if (project / "config/plan-e-v1.json").is_file():
+        from .plan_e_forward import watch_codes as plan_e_codes
+
+        urgent.extend(plan_e_codes(project, day))
     return list(dict.fromkeys([*urgent, *candidates]))
 
 
