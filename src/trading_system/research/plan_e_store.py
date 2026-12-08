@@ -17,7 +17,7 @@ GATE = (
     "trade_date config_hash jsf_ready_at_0815 jsf_matched_count topix_prev_close "
     "topix_sma200 regime_headwind d_raw_signal_count d_excluded_by_jsf_restrict "
     "d_excluded_by_corp_action d_final_order_count v_rebalance_day batch_error_count "
-    "d_preopen_candidate_count observation_status"
+    "d_preopen_candidate_count observation_status v_quarter_sealed v_audit_row_count"
 ).split()
 ORDER = (
     "trade_date order_id strategy side session_type code limit_price ref_price "
@@ -26,7 +26,7 @@ ORDER = (
 ).split()
 V_AUDIT = (
     "judge_date exec_date code action disclosure_cutoff_ok pbr expected_div_yield "
-    "target_alloc_yen recalc_alloc_yen exec_qty actual_exec_date"
+    "target_alloc_yen recalc_alloc_yen exec_qty actual_exec_date execution_skip_reason"
 ).split()
 ACCOUNT = (
     "trade_date prev_equity open_cash_before_buy d_buy_used_cash v_buy_used_cash "
@@ -300,6 +300,19 @@ def export_logs(db, out):
         dec = json.loads(body)
         close = closes.get(day)
         gate = dict(dec["gate"])
+        if gate.get("v_rebalance_day"):
+            saved = db.execute("SELECT body FROM quarters WHERE day=?", (day,)).fetchone()
+            quarter = json.loads(saved[0]) if saved else {}
+            sealed = bool(
+                quarter.get("v_ready")
+                and quarter.get("recorded_at")
+                and quarter["recorded_at"] == dec.get("quarter_recorded_at")
+                and quarter.get("target") == day
+                and quarter.get("signal") == dec.get("signal")
+                and quarter.get("config_hash") == dec["config_hash"] == CONFIG_HASH
+            )
+            gate["v_quarter_sealed"] = sealed
+            gate["v_audit_row_count"] = len(quarter["v_audit"]) if sealed else None
         if close:
             gate["d_final_order_count"] = sum(
                 r["strategy"] == "D" and r["side"] == "BUY" and r["fill_status"] != "SKIPPED_CASH"
@@ -308,8 +321,32 @@ def export_logs(db, out):
         rows["fwd_daily_gate_log"].append(
             dict(gate, trade_date=day, config_hash=dec["config_hash"])
         )
+        confirmed_skips = {}
+        if close:
+            for item in close.get("evidence", []):
+                if item.get("strategy") == "V" and item.get("outcome") == "limit_up_skip":
+                    confirmed_skips[symbol(item["code"])] = "ONE_PRICE_LIMIT_UP"
+            if (
+                gate.get("v_quarter_sealed")
+                and dec.get("prospective")
+                and not dec.get("halt_at_decision")
+                and not any(
+                    item.get("strategy")
+                    in {"market", "corporate", "corporate_held", "corporate_receipt"}
+                    for item in dec.get("errors", [])
+                )
+            ):
+                # These specific names were removed from the sealed new-buy list
+                # by the next morning's point-in-time corporate checks.
+                for key in ("blocked_codes", "ex_codes", "corporate_excluded_codes"):
+                    for code in dec.get(key, []):
+                        confirmed_skips[symbol(code)] = "CORPORATE_EXCLUSION"
         for r in close["v_audit"] if close else dec["v_audit"]:
-            rows["fwd_v3_rebalance_log"].append(dict(r, code=symbol(r["code"])))
+            code = symbol(r["code"])
+            published = dict(r, code=code)
+            if r.get("action") == "NEW_BUY" and r.get("exec_qty") == 0 and code in confirmed_skips:
+                published["execution_skip_reason"] = confirmed_skips[code]
+            rows["fwd_v3_rebalance_log"].append(published)
         if close:
             rows["fwd_account_audit_log"].append(close["audit"])
             rows["fwd_order_execution_log"].extend(
