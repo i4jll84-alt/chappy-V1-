@@ -257,11 +257,25 @@ def export(db, out, cfg):
     All historical metrics reflect the currently retained journal, including
     later reconciliations; this is not a historic as-of reconstruction.
     """
-    credit = cfg.get("plan_id") == "plan_e_v3"
+    managed = "capital_management" in cfg
+    credit = managed or cfg.get("plan_id") == "plan_e_v3"
     credit_fields = (
         "spot_market_value margin_notional maint_ratio total_accrued_interest "
         "margin_interest_paid margin_fees_paid collateral_value gross_leverage"
     ).split()
+    if managed:
+        credit_fields += [
+            "equity_cap",
+            "hwm_equity",
+            "locked_withdrawal_cash",
+            "dd_peak_equity",
+            "cumulative_withdrawn",
+            "effective_equity",
+            "usable_cash",
+            "total_wealth",
+            "actual_withdraw",
+            "entry_maint_ratio",
+        ]
     out = Path(out)
     decisions, closes, reviews = (_load(db, t) for t in ("decisions", "closes", "reviews"))
     resumes = [json.loads(r[0]) for r in db.execute("SELECT body FROM resumes ORDER BY id")]

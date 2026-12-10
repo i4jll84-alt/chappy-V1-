@@ -771,7 +771,7 @@ def _shared_holdings(state, prices, master, asof):
 
 
 def _holdings(state, plan, prices, master, asof):
-    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3"}:
+    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}:
         from importlib import import_module
 
         adapter = import_module("." + plan["adapter"] + ".report", __package__)
@@ -871,7 +871,7 @@ def _next_stop(reader, plan, decision, target):
 
 
 def _planned(reader, plan, state, next_day, master):
-    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3"}:
+    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}:
         from importlib import import_module
 
         adapter = import_module("." + plan["adapter"] + ".report", __package__)
@@ -1007,6 +1007,13 @@ def build_report_packet(project, asof, *, now=None):
         margin_e = margin_report.selection(reader, asof)
         if margin_e:
             active["E_v3"] = margin_e
+    capped_e = None
+    if (reader.project / "config/plan-e-v3-cap980.json").is_file():
+        from .plan_e_v3_cap980 import report as capped_report
+
+        capped_e = capped_report.selection(reader, asof)
+        if capped_e:
+            active["E_v3_cap980"] = capped_e
     v21 = active.get("B", {}).get("adapter") == "plan_b_v21"
     ids = ("A", "B", "A9", "A10") if v21 else ACTIVE_IDS
     retired = {p["id"] for p in registry if p["stage"] == "retired"}
@@ -1024,6 +1031,8 @@ def build_report_packet(project, asof, *, now=None):
         ids = (*[key for key in ids if key in active], "E")
     if margin_e:
         ids = (*[key for key in ids if key in active], "E_v3")
+    if capped_e:
+        ids = (*[key for key in ids if key in active], "E_v3_cap980")
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
     start = min(p["start"] for p in active.values())
@@ -1082,13 +1091,15 @@ def build_report_packet(project, asof, *, now=None):
                 loader = e_report.account
             elif plan.get("adapter") == "plan_e_v3":
                 loader = margin_report.account
+            elif plan.get("adapter") == "plan_e_v3_cap980":
+                loader = capped_report.account
             state, closed, fees, _ = loader(reader, plan, asof, required)
             if key == "C":
                 close = reader.read(
                     reader.project / "data/plan-forward/accounts/C/sessions" / asof / "close.json"
                 )
                 state["_native_hash"] = close["native_sha256"]
-            if plan.get("adapter") in {"plan_e_v2", "plan_e_v3"}:
+            if plan.get("adapter") in {"plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}:
                 row["paper_monitor"] = state["paper_monitor"]
             holdings = _holdings(state, plan, prices, master, asof)
             for trade in closed:
@@ -1096,7 +1107,8 @@ def build_report_packet(project, asof, *, now=None):
                     master.get(trade["source_code"], {}).get("CoName") or "名称未確認"
                 ) + (
                     " / " + trade["strategy"]
-                    if plan.get("adapter") in {"shared_c_forward", "plan_e_v2", "plan_e_v3"}
+                    if plan.get("adapter")
+                    in {"shared_c_forward", "plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}
                     else ""
                 )
             cumulative, curve = 0.0, []
@@ -1150,7 +1162,7 @@ def build_report_packet(project, asof, *, now=None):
                         plan_start=plan["start"],
                     )
                 )
-                if plan.get("adapter") in {"shared_c_forward", "plan_e_v3"}:
+                if plan.get("adapter") in {"shared_c_forward", "plan_e_v3", "plan_e_v3_cap980"}:
                     metric["commission_fees_jpy"] = metric["fees"]
                     metric["interest_jpy"] = sum(
                         t["interest"] for t in closed if metric["start"] <= t["exit_date"] <= asof
@@ -1165,7 +1177,7 @@ def build_report_packet(project, asof, *, now=None):
                     "同じ市場時刻では売却先行を仮定。引けは事前に定めた数量のMOC全約定仮定で、"
                     "実際の引け成立数量・自己約定実績は未確認。信用NAVはcash＋保有の含み損益。",
                 )
-            if plan.get("adapter") == "plan_e_v3":
+            if plan.get("adapter") in {"plan_e_v3", "plan_e_v3_cap980"}:
                 row.update(
                     margin_account=True,
                     total_accrued_interest=state["total_accrued_interest"],
@@ -1173,6 +1185,10 @@ def build_report_packet(project, asof, *, now=None):
                     maint_ratio=state["maint_ratio"],
                     interest_jpy=sum(t.get("interest", 0) for t in closed),
                 )
+            if plan.get("adapter") == "plan_e_v3_cap980":
+                from trading_system.plan_e_accounts import CAP_FIELDS
+
+                row.update({field: state[field] for field in CAP_FIELDS if field in state})
             row.update(
                 status="complete" if next_status == "complete" else "partial",
                 history_status="complete",
@@ -1187,7 +1203,11 @@ def build_report_packet(project, asof, *, now=None):
                 nav=number(state["nav"]),
                 realized_jpy=cumulative,
                 fees=sum(r["fee"] for r in fees)
-                + (sum(t["interest"] for t in closed) if plan.get("adapter") == "plan_e_v3" else 0),
+                + (
+                    sum(t["interest"] for t in closed)
+                    if plan.get("adapter") in {"plan_e_v3", "plan_e_v3_cap980"}
+                    else 0
+                ),
                 planned_buys=planned,
                 no_buy_reason=no_buy_reason,
                 next_decision=dict(

@@ -70,7 +70,9 @@ def _pending(day, item, side=None, session=None, qty=None, event=None, ref=None,
     )
 
 
-def settle(project, decision, state, close_frame, cfg):
+def settle(
+    project, decision, state, close_frame, cfg, *, accountant=accounting, capital_policy=None
+):
     """Return new state, order rows, updated V audit, cash components, evidence.
 
     Never mutate inputs. Sale proceeds are reserved until the next session; D entries are financed.
@@ -86,7 +88,9 @@ def settle(project, decision, state, close_frame, cfg):
     ]
     orders = []
     try:
-        return _settle(project, decision, state, close_frame, cfg, evidence, orders)
+        return _settle(
+            project, decision, state, close_frame, cfg, evidence, orders, accountant, capital_policy
+        )
     except PlanEReview as exc:
         exc.orders = copy.deepcopy(orders)
         raise
@@ -103,7 +107,9 @@ def settle(project, decision, state, close_frame, cfg):
         raise PlanEReview(str(exc), [*evidence, *extra], copy.deepcopy(orders)) from exc
 
 
-def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
+def _settle(
+    project, decision, state, close_frame, cfg, evidence, rows_log, accountant, capital_policy
+):
     day, signal = decision["target"], decision["signal"]
     if date.fromisoformat(day) <= date.fromisoformat(signal) or state["last_mark"] != signal:
         _review("state_or_target_date_mismatch", evidence)
@@ -134,10 +140,12 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
         intraday_close_sell_cash=0.0,
     )
     opening_sales, used_depth, entry_known = [], {}, {}
-    prior_metrics = accounting.metrics(state, cfg)
-    cash_budget = result["cash"]
+    prior_metrics = accountant.metrics(state, cfg)
+    basis_equity = capital_policy.effective_equity(state, cfg) if capital_policy else state["nav"]
+    locked_cash = state.get("locked_withdrawal_cash", 0.0) if capital_policy else 0.0
+    cash_budget = result["cash"] - locked_cash
     headwind = decision.get("gate", {}).get("regime_headwind", False)
-    gross_limit = state["nav"] * (
+    gross_limit = basis_equity * (
         0.4 if headwind else cfg.get("allocation", {}).get("max_gross_leverage", 1.2)
     )
     flows.update(
@@ -157,18 +165,18 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             raise ValueError("invalid_position_shares")
         _positive(p["entry_price"], "entry_price")
         _positive(p["mark"], "mark")
-        if p.get("trade_type") != accounting.trade_type(p["strategy"]):
+        if p.get("trade_type") != accountant.trade_type(p["strategy"]):
             raise ValueError("plan_e_position_trade_type")
         if p["strategy"] == "D":
-            p["accrued_interest"] = accounting.interest(p, day, cfg)
+            p["accrued_interest"] = accountant.interest(p, day, cfg)
             p["interest_last_calc_date"] = day
-            if accounting.maturity_due(p, day, decision.get("trading_calendar", [])):
+            if accountant.maturity_due(p, day, decision.get("trading_calendar", [])):
                 p.update(sell_next_open=True, sell_reason="standard_margin_maturity_guard")
                 evidence.append(
                     dict(
                         kind="standard_margin_maturity_guard",
                         code=p["code"],
-                        maturity=accounting.maturity(p).isoformat(),
+                        maturity=accountant.maturity(p).isoformat(),
                         calendar=decision.get("trading_calendar", []),
                         execution="last_confirmed_session_or_calendar_gap_conservative_exit",
                     )
@@ -231,8 +239,9 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             margin_block = strategy == "D" and (
                 headwind
                 or (
-                    prior_metrics["maintenance_ratio"] is not None
-                    and prior_metrics["maintenance_ratio"]
+                    prior_metrics.get("entry_maint_ratio", prior_metrics["maintenance_ratio"])
+                    is not None
+                    and prior_metrics.get("entry_maint_ratio", prior_metrics["maintenance_ratio"])
                     < cfg.get("margin", {}).get("min_maint_ratio_for_new_entry", 1.0)
                 )
             )
@@ -387,7 +396,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             known_at=known.isoformat() if known else None,
             reason=reason,
             paper_only=True,
-            trade_type=accounting.trade_type(strategy),
+            trade_type=accountant.trade_type(strategy),
             interest_yen=0.0,
             cash_effect_yen=0.0,
         )
@@ -495,7 +504,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             return
         proceeds = px * quantity - charge
         if p["strategy"] == "D":
-            interest = accounting.interest(p, day, cfg)
+            interest = accountant.interest(p, day, cfg)
             entry_fee = p.get("entry_fee", fee(p["entry_price"] * quantity, cfg))
             realized = (px - p["entry_price"]) * quantity
             proceeds = realized - entry_fee - charge - interest
@@ -614,12 +623,12 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
     remaining_v = sum(o["strategy"] == "V" for o in candidates)
     v_buy_fees = 0.0
     v_capital = min(
-        decision.get("v_capital", state["nav"] * cfg["v_weight"]),
-        state["nav"] * (0.4 if headwind else cfg["v_weight"]),
+        decision.get("v_capital", basis_equity * cfg["v_weight"]),
+        basis_equity * (0.4 if headwind else cfg["v_weight"]),
     )
     d_capital = min(
-        decision.get("d_capital", state["nav"] * cfg["d_weight"]),
-        state["nav"] * (0.0 if headwind else cfg["d_weight"]),
+        decision.get("d_capital", basis_equity * cfg["d_weight"]),
+        basis_equity * (0.0 if headwind else cfg["d_weight"]),
     )
     slots = cfg["v"]["slots"]
     target_alloc = v_capital / slots
@@ -633,7 +642,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             0.0,
             min(
                 cash_budget - flows["v_buy_used_cash"],
-                result["cash"] - max(0.0, flows["open_sell_cash_reserved"]),
+                result["cash"] - max(0.0, flows["open_sell_cash_reserved"]) - locked_cash,
             ),
         )
         future_sales = [s for s in opening_sales if s["event"] != event and s["known"] > event]
@@ -685,9 +694,12 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
                 entry_price=item["limit_price"],
                 entry_date=day,
             )
-            proposed["accrued_interest"] = accounting.interest(proposed, day, cfg)
+            proposed["accrued_interest"] = accountant.interest(proposed, day, cfg)
             projected["positions"].append(proposed)
-            maintenance = accounting.metrics(projected, cfg)["maintenance_ratio"]
+            projected_metrics = accountant.metrics(projected, cfg)
+            maintenance = projected_metrics.get(
+                "entry_maint_ratio", projected_metrics["maintenance_ratio"]
+            )
             quantity = (
                 item["shares"]
                 if not headwind
@@ -751,7 +763,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             sell_next_open=False,
             sell_reason="",
             entry_fee=charge,
-            trade_type=accounting.trade_type(strategy),
+            trade_type=accountant.trade_type(strategy),
             accrued_interest=0.0,
         )
         if strategy == "D":
@@ -760,7 +772,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
                 stop_price=round(price - cfg["d"]["stop_atr"] * item["atr14"], 1),
             )
             _positive(p["stop_price"], "stop_price")
-            p["accrued_interest"] = accounting.interest(p, day, cfg)
+            p["accrued_interest"] = accountant.interest(p, day, cfg)
             p["interest_last_calc_date"] = day
         positions.append(p)
         entry_known[(strategy, code)] = known
@@ -856,7 +868,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             if p not in positions:
                 continue
         p["mark"] = close_price
-    result["nav"] = accounting.metrics(result, cfg)["nav"]
+    result["nav"] = accountant.metrics(result, cfg)["nav"]
     result["peak"] = max(result.get("peak", state["nav"]), result["nav"])
     result["last_mark"] = day
     evidence.append(

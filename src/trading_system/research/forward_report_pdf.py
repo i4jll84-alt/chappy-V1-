@@ -35,12 +35,30 @@ from reportlab.platypus import (
 )
 
 PLAN_ORDER = ("A", "B", "C", "A9", "A10")
+MARGIN_ADAPTERS = {"plan_e_v3", "plan_e_v3_cap980"}
+E_ADAPTERS = {"plan_e_v2", *MARGIN_ADAPTERS}
+
+
+def capital_management_note(plan):
+    fields = (
+        ("locked_withdrawal_cash", "出金予約拘束"),
+        ("usable_cash", "使用可能現金"),
+        ("cumulative_withdrawn", "累計出金"),
+        ("total_wealth", "総資産（出金込み）"),
+    )
+    return " / ".join(
+        label + " " + money(plan[key]) + "円" for key, label in fields if plan.get(key) is not None
+    )
 
 
 def plan_order(packet):
     ids = tuple(packet.get("active_plan_ids", PLAN_ORDER))
     base = ids
-    for key, adapter in (("E_v3", "plan_e_v3"), ("E", "plan_e_v2")):
+    for key, adapter in (
+        ("E_v3_cap980", "plan_e_v3_cap980"),
+        ("E_v3", "plan_e_v3"),
+        ("E", "plan_e_v2"),
+    ):
         if (
             base
             and base[-1] == key
@@ -222,6 +240,8 @@ def plan_name(key: str, plan: dict) -> str:
     meta = plan_meta(plan)
     label = first(plan, "label", "name", default=first(meta, "label", "name", "strategy_name"))
     heading = plan.get("display_name", f"プラン{key}")
+    if plan.get("adapter") in MARGIN_ADAPTERS:
+        return heading
     return heading if not label else f"{heading}  |  {label}"
 
 
@@ -361,7 +381,9 @@ def make_chart(key: str, plan: dict, metric: dict, width: float, height: float) 
     low, high = min(values), max(values)
     span = max(high - low, abs(base_equity or 0) * 0.002, 100)
     bottom, top = low - span * 0.18, high + span * 0.18
-    left, right = 80, width - 128
+    chart_label = plan.get("display_name", f"プラン{key}")
+    gutter = max(128, min(width * 0.5, pdfmetrics.stringWidth(chart_label, FONT, 9) + 26))
+    left, right = 80, width - gutter
     lower, upper = 42, height - 50
     first_date, last_date = iso_day(rows[0]["date"]), iso_day(rows[-1]["date"])
     days = max((last_date - first_date).days, 1)
@@ -445,7 +467,7 @@ def make_chart(key: str, plan: dict, metric: dict, width: float, height: float) 
                 )
     # Endpoint labels are staggered when lines meet, rather than drawn on top of each other.
     last_benchmark = benchmark[-1]
-    labels = [(plan.get("display_name", f"プラン{key}"), last_equity, plan_color)]
+    labels = [(chart_label, last_equity, plan_color)]
     if last_benchmark is not None:
         labels.append(("TOPIX換算", last_benchmark, TOPIX))
     label_min, label_max, label_gap = lower + 4, upper - 7, 30
@@ -561,7 +583,7 @@ def overview(packet: dict, period: str) -> list:
     story += [compact_table(rows, [150, 160, 175, 185, CONTENT_WIDTH - 670]), Spacer(1, 6)]
     for key in plan_order(packet):
         account = packet.get("plans", {}).get(key, {})
-        if account.get("adapter") == "plan_e_v3":
+        if account.get("adapter") in MARGIN_ADAPTERS:
             story += [
                 p(
                     f"{account.get('display_name', key)} NAV {money(account.get('nav'))}円 / "
@@ -572,6 +594,10 @@ def overview(packet: dict, period: str) -> list:
                     "small",
                 )
             ]
+            if account.get("adapter") == "plan_e_v3_cap980" and (
+                note := capital_management_note(account)
+            ):
+                story += [p(note, "small")]
         elif account.get("margin_account"):
             story += [
                 p(
@@ -622,7 +648,12 @@ def overview(packet: dict, period: str) -> list:
         story += [
             p(title, "section"),
             Spacer(1, 3),
-            compact_table(rows, [66, 101, 91, 91, 127, 132, 95, CONTENT_WIDTH - 703]),
+            compact_table(
+                rows,
+                [180, 85, 75, 75, 95, 100, 85, CONTENT_WIDTH - 695]
+                if "E_v3_cap980" in packet.get("active_plan_ids", [])
+                else [66, 101, 91, 91, 127, 132, 95, CONTENT_WIDTH - 703],
+            ),
         ]
     story += [
         Spacer(1, 4),
@@ -893,7 +924,7 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         ),
         Spacer(1, 8),
     ]
-    if plan.get("adapter") == "plan_e_v3":
+    if plan.get("adapter") in MARGIN_ADAPTERS:
         story.append(
             p(
                 f"信用買いあり。NAV {money(plan.get('nav'))}円、cash {money(plan.get('cash'))}円、"
@@ -915,7 +946,7 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
                 "small",
             )
         )
-    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3"} and (mon := plan.get("paper_monitor")):
+    if plan.get("adapter") in E_ADAPTERS and (mon := plan.get("paper_monitor")):
 
         def measured(key, unit):
             val = mon.get(key)
@@ -931,6 +962,16 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
                 f"日証金08:15 {jsf}　板保留 {hold_text}\n"
                 f"日足理論との差 {measured('theory_slip_bp', 'bp')}　"
                 f"手数料込み実測片道コスト {measured('total_cost_bp', 'bp')}",
+                "small",
+            )
+        )
+    if plan.get("adapter") == "plan_e_v3_cap980":
+        if note := capital_management_note(plan):
+            story.append(p(note, "small"))
+        story.append(
+            p(
+                "出金予約拘束額は買付・信用維持率の現金余力から除外。総資産＝口座NAV＋累計出金。"
+                "確定曲線は初期資金＋決済済み純損益で、出金を運用損失として控除しません。",
                 "small",
             )
         )
@@ -958,7 +999,7 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         Spacer(1, 3),
         p(
             "V現物の評価損益は買付費用込み。D信用の評価損益は未払金利控除済み、売買費用は決済時に一度だけ控除。将来の売却費用は未控除。"
-            if plan.get("adapter") == "plan_e_v3"
+            if plan.get("adapter") in MARGIN_ADAPTERS
             else "共通Cの保有含み損益は買付費用を再控除しません。買付費用はcash控除済み。"
             "信用金利は決済時計上のため未払金利・将来の売却費用は未控除。"
             if plan.get("margin_account")
@@ -1020,7 +1061,7 @@ def methodology_story(packet: dict) -> list:
         ),
     ]
     if any(
-        p.get("margin_account") and p.get("adapter") != "plan_e_v3"
+        p.get("margin_account") and p.get("adapter") not in MARGIN_ADAPTERS
         for p in packet.get("plans", {}).values()
     ):
         entries.append(
@@ -1031,7 +1072,7 @@ def methodology_story(packet: dict) -> list:
                 "保有分の買付費用・未決済損益を含む信用NAVとは別です。D/Bで同じ銘柄を持つ場合も別建玉で表示。",
             )
         )
-    if any(p.get("adapter") == "plan_e_v3" for p in packet.get("plans", {}).values()):
+    if any(p.get("adapter") in MARGIN_ADAPTERS for p in packet.get("plans", {}).values()):
         entries.append(
             (
                 "プランE（信用買いあり）",
@@ -1039,6 +1080,15 @@ def methodology_story(packet: dict) -> list:
                 "売買費用・金利はD決済時にcashから一度だけ控除。"
                 "NAVはcash＋V現物時価＋D信用評価損益－D未払金利。"
                 "確定曲線は未決済損益を含みません。",
+            )
+        )
+    if any(p.get("adapter") == "plan_e_v3_cap980" for p in packet.get("plans", {}).values()):
+        entries.append(
+            (
+                "75%再投資・cap980",
+                "運用枠の基準は出金予約拘束額を除いた純資産を980万円で制限。"
+                "拘束現金は口座NAVに含み、使用可能現金と区別します。総資産は口座NAVと累計出金の合計。"
+                "出金調整後DDは台帳の補正ピークで計算し、確定損益曲線のDDとは区別します。",
             )
         )
     rows = [[p(title, "head"), p(text)] for title, text in entries]

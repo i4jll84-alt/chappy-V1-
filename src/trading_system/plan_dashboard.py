@@ -6,6 +6,15 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from trading_system.plan_e_accounts import (
+    ADAPTERS,
+    CAP_ADAPTER,
+    LABELS,
+    MARGIN_ADAPTERS,
+    SPECS,
+    performance_value,
+    present_specs,
+)
 from trading_system.plan_forward import STATUS_LABELS, display_status, include_plan_e
 from trading_system.plan_holdings import HoldingsReader, ordered_accounts, positive
 from trading_system.plan_performance import PROFIT_COLOURS, performance, profit_display, profit_tag
@@ -122,6 +131,18 @@ def yen(value):
         return "—"
 
 
+def capital_management_text(plan):
+    fields = (
+        ("locked_withdrawal_cash", "出金予約拘束"),
+        ("usable_cash", "使用可能現金"),
+        ("cumulative_withdrawn", "累計出金"),
+        ("total_wealth", "総資産（出金込み）"),
+    )
+    return "　".join(
+        label + " " + yen(plan[key]) for key, label in fields if plan.get(key) is not None
+    )
+
+
 def share_price(value):
     number = positive(value)
     if number is None:
@@ -137,7 +158,7 @@ def account_line(plan):
         label = "寄付候補確定" if plan.get("picks") else "判定済・候補0"
     elif state == "ready" and plan.get("candidates") == 0:
         label = "判定済・候補0"
-    risk_visible = plan.get("adapter") in {"plan_e_v2", "plan_e_v3"} and state not in {
+    risk_visible = plan.get("adapter") in ADAPTERS and state not in {
         "operator_stop",
         "error",
         "calendar_unconfirmed",
@@ -151,7 +172,7 @@ def account_line(plan):
     if isinstance(count, (dict, list)):
         count = len(count)
     nav = plan.get("nav")
-    net, percent = performance(nav, plan.get("capital"))
+    net, percent = performance(performance_value(plan), plan.get("capital"))
     mark = plan.get("last_mark") or ("開始残高" if nav is not None else "未評価")
     return (
         label,
@@ -206,11 +227,12 @@ def saved_evening_work(project, now, recovery):
 
 def plan_e_morning(root, day, key="E"):
     """Read this session's E receipt; never borrow an old multi-account report."""
-    if key == "E_v3":
-        from trading_system.research.plan_e_v3 import active, store
-    else:
-        from trading_system.research.plan_e_v2 import active, store
-    label_name = "プランE（信用買いあり）" if key == "E_v3" else "プランE"
+    from importlib import import_module
+
+    package = next(package for account, package, _, _ in SPECS if account == key)
+    active = import_module("trading_system.research." + package + ".active")
+    store = import_module("trading_system.research." + package + ".store")
+    label_name = LABELS[key]
 
     path = store.roots(root.parent.parent)[0] / "sessions" / day / "decision.json"
     doc, issue = read_report(path)
@@ -287,7 +309,7 @@ def plan_e_morning(root, day, key="E"):
         signal_date=doc.get("signal"),
         state="recorded",
         label=label,
-        source="plan_e_v3" if key == "E_v3" else "plan_e_v2",
+        source=package,
         decision_at=doc["recorded_at"],
         started_at=doc.get("cutoff"),
         plans={
@@ -308,13 +330,13 @@ def plan_e_morning(root, day, key="E"):
 
 def morning_check(root, day):
     """Use the trade date itself as evidence; yesterday's success cannot cover today."""
-    if (root.parent.parent / "config/plan-e-v3.json").is_file():
+    if any(key != "E" for key, _, _, _ in present_specs(root.parent.parent)):
         from trading_system.plan_e_accounts import adapters
 
         reports, plans = [], {}
         for key in adapters(root.parent.parent):
             row, error = plan_e_morning(root, day, key)
-            name = "プランE（信用買いあり）" if key == "E_v3" else "プランE"
+            name = LABELS[key]
             if error:
                 plans[key] = dict(
                     display_name=name, label=error, source_note=error, state="pending"
@@ -364,7 +386,7 @@ def morning_evidence(report, day, issue, expired=False):
             f"プランE　初回判定待ち・{report['target']} 08:15 JST\n"
             f"初期残高日 {report['seed_date']}　保存された初回対象寄付日を表示"
         )
-    if report.get("source") in {"plan_e_v2", "plan_e_v3"}:
+    if report.get("source") in ADAPTERS:
         return (
             f"プランE　対象寄付日 {day}　選定日 {report.get('signal_date') or '—'}\n"
             f"判定記録 {clock_label(report.get('decision_at'))}　{report.get('label', '')}"
@@ -467,9 +489,7 @@ class PlanDashboard:
         self.notebook = notebook
 
         status_tab = ttk.Frame(notebook)
-        self.e_only = any(
-            (project / "config" / file).is_file() for file in ("plan-e-v2.json", "plan-e-v3.json")
-        )
+        self.e_only = bool(present_specs(project))
         notebook.add(status_tab, text="プランEの稼働状況" if self.e_only else "各プランの稼働状況")
         canvas = tk.Canvas(status_tab, highlightthickness=0)
         scrollbar = ttk.Scrollbar(status_tab, orient="vertical", command=canvas.yview)
@@ -898,7 +918,7 @@ class PlanDashboard:
         self.checked.set(
             "ペーパー口座　　最終確認 " + (summary_issue or clock_label(summary.get("checked_at")))
         )
-        for e_key in ("E", "E_v3"):
+        for e_key, _, _, _ in SPECS:
             e_plan = plans.get(e_key, {})
             messages = e_plan.get("alerts") or []
             if messages:
@@ -924,7 +944,7 @@ class PlanDashboard:
                 p.get("display_name") or ACCOUNT_LABELS.get(key, key + "プラン"),
                 *account_line(p),
             )
-            net, _ = performance(p.get("nav"), p.get("capital"))
+            net, _ = performance(performance_value(p), p.get("capital"))
             tags = (profit_tag(net),)
             if self.accounts.exists(key):
                 self.accounts.item(key, values=row, tags=tags)
@@ -1040,9 +1060,9 @@ class PlanDashboard:
             + (f"\n{issue}" if issue else "")
             + (f"\n朝の判定根拠　{source}" if source else "")
         )
-        if plan.get("adapter") in {"plan_e_v2", "plan_e_v3"}:
+        if plan.get("adapter") in ADAPTERS:
             dd, invested = plan.get("drawdown_pct"), plan.get("invested_pct")
-            if plan.get("adapter") == "plan_e_v3":
+            if plan.get("adapter") in MARGIN_ADAPTERS:
                 summary += "\n楽天RSS受信板・信用買いあり（独立ペーパー口座）"
                 ratio = plan.get("maint_ratio")
                 summary += (
@@ -1062,15 +1082,29 @@ class PlanDashboard:
             )
             if plan.get("alerts"):
                 summary += "\n" + "\n".join(plan["alerts"])
+        if plan.get("adapter") == CAP_ADAPTER:
+            summary += "\n" + capital_management_text(plan)
         if field == "plan":
             return summary
         if field == "state":
             return f"判定・処理状態　{line[0]}\n対象寄付日　{line[5]}\n" + summary
+        if field == "nav" and plan.get("adapter") == CAP_ADAPTER:
+            return (
+                f"口座純資産　{line[1]}\n最終評価日　{line[4]}\n"
+                f"口座集計の現金　{yen(plan.get('cash'))}\n" + capital_management_text(plan)
+            )
         if field == "nav":
             return (
                 f"純資産　{line[1]}\n最終評価日　{line[4]}\n"
                 f"口座集計の現金　{yen(plan.get('cash'))}\n"
                 f"開始資金　{yen(plan.get('capital'))}"
+            )
+        if field == "net" and plan.get("adapter") == CAP_ADAPTER:
+            return (
+                f"出金込み評価損益　{line[2]}\n"
+                f"総資産 {yen(plan.get('total_wealth'))} − 開始資金 {yen(plan.get('capital'))}\n"
+                "総資産＝口座純資産＋累計出金。出金は運用損失に含めません。\n"
+                + capital_management_text(plan)
             )
         if field == "net":
             return (

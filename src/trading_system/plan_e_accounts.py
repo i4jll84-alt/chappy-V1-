@@ -1,16 +1,51 @@
 """Shared entry points for independently journaled Plan E paper accounts."""
 
+SPECS = (
+    ("E", "plan_e_v2", "plan-e-v2.json", "プランE"),
+    ("E_v3", "plan_e_v3", "plan-e-v3.json", "プランE（信用買いあり）"),
+    (
+        "E_v3_cap980",
+        "plan_e_v3_cap980",
+        "plan-e-v3-cap980.json",
+        "プランE（信用買い７５％再投資cap980)",
+    ),
+)
+IDS = frozenset(key for key, _, _, _ in SPECS)
+ADAPTERS = frozenset(package for _, package, _, _ in SPECS)
+MARGIN_IDS = IDS - {"E"}
+MARGIN_ADAPTERS = ADAPTERS - {"plan_e_v2"}
+LABELS = {key: label for key, _, _, label in SPECS}
+CAP_ADAPTER = "plan_e_v3_cap980"
+CAP_FIELDS = (
+    "equity_cap",
+    "hwm_equity",
+    "locked_withdrawal_cash",
+    "usable_cash",
+    "cumulative_withdrawn",
+    "total_wealth",
+    "effective_equity",
+    "dd_peak_equity",
+)
+
+
+def present_specs(project):
+    return [spec for spec in SPECS if (project / "config" / spec[2]).is_file()]
+
 
 def adapters(project):
-    from trading_system.research.plan_e_v2 import active
+    from importlib import import_module
 
-    result = {"E": active} if active.present(project) else {}
-    if (project / "config/plan-e-v3.json").is_file():
-        from trading_system.research.plan_e_v3 import active as margin
-
-        if margin.present(project):
-            result["E_v3"] = margin
+    result = {}
+    for key, package, _, _ in present_specs(project):
+        active = import_module("trading_system.research." + package + ".active")
+        if active.present(project):
+            result[key] = active
     return result
+
+
+def performance_value(plan):
+    # Withdrawals transfer wealth; they must not appear as investment losses.
+    return plan.get("total_wealth") if plan.get("adapter") == CAP_ADAPTER else plan.get("nav")
 
 
 def scheduled(project, *, now=None):
@@ -31,8 +66,9 @@ def scheduled(project, *, now=None):
 def pending(project, day):
     from trading_system.research.plan_e_v2 import active
 
-    margin = adapters(project).get("E_v3")
-    return active.pending(project, day) or (margin is not None and margin.pending(project, day))
+    return active.pending(project, day) or any(
+        adapter.pending(project, day) for key, adapter in adapters(project).items() if key != "E"
+    )
 
 
 def snapshots(project):
@@ -42,8 +78,8 @@ def snapshots(project):
             results[key] = adapter.status(project)
         except Exception as exc:
             results[key] = dict(
-                adapter="plan_e_v3" if key == "E_v3" else "plan_e_v2",
-                display_name="プランE（信用買いあり）" if key == "E_v3" else "プランE",
+                adapter=next(package for account, package, _, _ in SPECS if account == key),
+                display_name=LABELS[key],
                 status="needs_review",
                 issue="口座表示を確認できません (" + type(exc).__name__ + ")",
             )

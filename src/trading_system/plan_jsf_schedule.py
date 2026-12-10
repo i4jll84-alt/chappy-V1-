@@ -338,7 +338,7 @@ def _scheduled(project, clock=lambda: datetime.now(policy.JST)):
     if moment < cutoff:
         scheduled_at = datetime.fromisoformat(day + "T" + slot + ":00+09:00")
         acquire(project, day, dates, scheduled_at, slot, cutoff, clock)
-        if "E_v3" in selected_e:
+        if {"E_v3", "E_v3_cap980"}.intersection(selected_e):
             from trading_system.research.plan_e_v3.inputs import capture_if_due
 
             capture_if_due(project, day, clock)

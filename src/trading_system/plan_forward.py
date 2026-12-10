@@ -95,11 +95,13 @@ def account_spec(plan):
 
 
 def marked_plans(report):
+    from trading_system.plan_e_accounts import performance_value
+
     for key, plan in report["plans"].items():
         positions = plan.get("positions")
         if isinstance(positions, (list, dict)):
             positions = len(positions)
-        nav = plan.get("nav")
+        nav = performance_value(plan)
         net = None if nav is None else Decimal(str(nav)) - Decimal(plan["capital"])
         yield key, plan, positions, net
 
@@ -166,6 +168,17 @@ def brief_status(report):
         "morning_recovery",
         "review_status",
         "review_count",
+        "nav",
+        "cash",
+        "capital",
+        "equity_cap",
+        "locked_withdrawal_cash",
+        "usable_cash",
+        "cumulative_withdrawn",
+        "total_wealth",
+        "effective_equity",
+        "hwm_equity",
+        "dd_peak_equity",
         "last_review",
     )
     plans = {}
@@ -219,6 +232,24 @@ def publish_page(root, report):
         "次の対象寄付",
         "状態",
     )
+    notes = []
+    from trading_system.plan_e_accounts import CAP_ADAPTER
+
+    for key, plan in report["plans"].items():
+        if plan.get("adapter") == CAP_ADAPTER:
+            fields = (
+                ("locked_withdrawal_cash", "出金予約拘束"),
+                ("usable_cash", "使用可能現金"),
+                ("cumulative_withdrawn", "累計出金"),
+                ("total_wealth", "総資産（出金込み）"),
+            )
+            text = " / ".join(
+                label + " " + yen(plan[field])
+                for field, label in fields
+                if plan.get(field) is not None
+            )
+            if text:
+                notes.append("<p>" + escape(plan.get("display_name", key) + "：" + text) + "</p>")
     header = "".join(f"<th>{h}</th>" for h in headings)
     html = f"""<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>フォワードテスト</title>
@@ -228,7 +259,8 @@ td,th{{padding:.7em;border-bottom:1px solid #ccd7dd;text-align:right}}
 td:first-child,th:first-child{{text-align:left}}th{{background:#eff4f6}}div{{overflow-x:auto}}</style>
 <h1>フォワードテスト</h1><p>ペーパー口座 ｜ 更新 {escape(report["checked_at"])}</p>
 <div><table><thead><tr>{header}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>
-<p>各プランの現金・建玉は独立。純資産と評価損益は各口座の最終評価時点の値です。</p></html>
+{"".join(notes)}
+<p>各プランの現金・建玉は独立。純資産と評価損益は各口座の最終評価時点の値です。cap980の評価損益は出金込み総資産が基準です。</p></html>
 """
     atomic_write(root / "summary.html", html.encode(), sharing_retries=3)
 

@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "plan": "E_v3_cap980",
+  "capital": 5000000,
+  "account": "spot_and_standard_margin_long",
+  "d_weight": 0.4,
+  "v_weight": 0.8,
+  "lot": 100,
+  "fee_fixed": 10,
+  "fee_rate": 0.0005,
+  "min_close": 300,
+  "min_turnover": 100000000,
+  "min_avg20": 500000000,
+  "regime_sma": 200,
+  "jsf_cutoff": "08:15",
+  "d": {
+    "atr_period": 14,
+    "sma": 200,
+    "rsi_period": 5,
+    "rsi_max": 15,
+    "bb_period": 20,
+    "bb_sigma": 2,
+    "volume_days": 5,
+    "volume_mult": 1.5,
+    "atr_ratio_min": 0.025,
+    "limit_mult": 1.01,
+    "position_cap": 800000,
+    "risk_cap": 55000,
+    "headwind_factor": 0,
+    "stop_atr": 2,
+    "target_atr": 2,
+    "max_days": 8
+  },
+  "v": {
+    "months": [
+      2,
+      5,
+      8,
+      11
+    ],
+    "disclosure_cutoff": "15:00",
+    "slots": 15,
+    "limit_mult": 1.03,
+    "pbr_min": 0.1,
+    "pbr_max": 1.5,
+    "div_min": 0.03,
+    "div_max": 0.15,
+    "headwind_factor": 0.5
+  },
+  "risk": {
+    "yellow_pct": -15,
+    "red_pct": -20,
+    "resume": "manual",
+    "reset_ref_peak_on_resume": true
+  },
+  "version": "v1-plan-e-v3-cap980",
+  "seed_date": "2026-12-10",
+  "currency": "JPY",
+  "timezone": "Asia/Tokyo",
+  "execution_model": "rakuten_rss_paper",
+  "quote_max_age_seconds": 60,
+  "reference_buy_slip": 0.001,
+  "reference_sell_slip": 0.001,
+  "reference_source_commit": "6474a547d50416ef9b6415b017e01b162d3c902c",
+  "board_quote_policy": "observed_non_special",
+  "plan_id": "plan_e_v3_cap980",
+  "base_spec": "plan_e_v3_approx",
+  "allocation": {
+    "v3_spot_ratio": 0.8,
+    "v3_headwind_ratio": 0.4,
+    "d_margin_ratio": 0.4,
+    "d_headwind_ratio": 0,
+    "max_gross_leverage": 1.2
+  },
+  "margin": {
+    "enabled_strategies": [
+      "D"
+    ],
+    "margin_type": "STANDARD_6M",
+    "annual_interest_rate": 0.028,
+    "day_count_basis": 365,
+    "collateral_haircut": 0.8,
+    "min_maint_ratio_for_new_entry": 1
+  },
+  "risk_controls": {
+    "dd_alert_threshold": -0.15,
+    "dd_halt_threshold": -0.2,
+    "halt_margin_in_headwind": true
+  },
+  "capital_management": {
+    "initial_capital": 5000000,
+    "equity_cap": 9800000,
+    "reinvest_ratio": 0.75,
+    "withdraw_ratio": 0.25,
+    "withdraw_schedule_months": [
+      2,
+      5,
+      8,
+      11
+    ],
+    "withdraw_timing": "QUARTERLY_REBALANCE_END_OF_MONTH",
+    "settlement_lag_business_days": 2,
+    "forced_sell_safety_factor": 0.95,
+    "adjust_dd_peak_on_withdraw": true
+  },
+  "display_name": "プランE（信用買い７５％再投資cap980)"
+}

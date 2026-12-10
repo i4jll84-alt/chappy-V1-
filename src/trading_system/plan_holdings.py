@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 
+from trading_system.plan_e_accounts import IDS, MARGIN_IDS, present_specs
 from trading_system.plan_performance import performance
 from trading_system.research.daytrade_universe import dated_inputs
 
@@ -70,17 +71,17 @@ def saved_prices(project, now):
 
 
 def positions(project, key, plan):
-    if key in {"E", "E_v3"} or plan.get("adapter") == "shared_c_forward":
+    if key in IDS or plan.get("adapter") == "shared_c_forward":
         result = []
         for pos in sorted(plan["positions"], key=lambda p: (p["code"], p["strategy"])):
             price, shares = positive(pos["entry_price"]), positive(pos["shares"])
             fee = Decimal(str(pos["entry_fee"]))
             if (
-                key == "E_v3"
+                key in MARGIN_IDS
                 and pos["trade_type"] != {"D": "MARGIN_LONG", "V": "SPOT"}[pos["strategy"]]
             ):
                 raise ValueError("invalid paper financing type")
-            margin = key == "E_v3" and pos["trade_type"] == "MARGIN_LONG"
+            margin = key in MARGIN_IDS and pos["trade_type"] == "MARGIN_LONG"
             if margin and "accrued_interest" not in pos:
                 raise ValueError("missing margin interest")
             accrued = Decimal(str(pos.get("accrued_interest", 0)))
@@ -102,7 +103,7 @@ def positions(project, key, plan):
                         "／信用買い・未払金利控除済み・売買費用は決済時控除"
                         if margin
                         else "／現物"
-                        if key == "E_v3"
+                        if key in MARGIN_IDS
                         else ""
                     ),
                     accrued_interest=Decimal(str(pos.get("accrued_interest", 0))),
@@ -204,17 +205,9 @@ def positions(project, key, plan):
 
 def holdings_snapshot(project, plans, now):
     rows, statuses = [], []
-    if (project / "config/plan-e-v2.json").is_file() or (
-        project / "config/plan-e-v3.json"
-    ).is_file():
-        ids = {
-            key: label
-            for key, label, file in (
-                ("E", "プランE", "plan-e-v2.json"),
-                ("E_v3", "プランE（信用買いあり）", "plan-e-v3.json"),
-            )
-            if (project / "config" / file).is_file()
-        }
+    specs = present_specs(project)
+    if specs:
+        ids = {key: label for key, _, _, label in specs}
         plans = {key: plans.get(key, {"display_name": label}) for key, label in ids.items()}
         expected = plans
     else:

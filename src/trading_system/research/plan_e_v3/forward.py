@@ -19,23 +19,27 @@ def present(project):
 
 
 def scheduled(project, *, now=None):
+    return run_scheduled(project, now, present, run, journal)
+
+
+def run_scheduled(project, now, enabled, runner, store):
     project = Path(project)
-    if not present(project):
+    if not enabled(project):
         return None
     try:
-        result = run(project, now=now)
+        result = runner(project, now=now)
     except Exception as exc:
         if str(exc) == "broker_state_already_open":
             return {"status": "busy"}
         result = {"status": "error", "error_type": type(exc).__name__, "reason": str(exc)}
     base.dump(
-        journal.roots(project)[0] / "batch-status.json",
+        store.roots(project)[0] / "batch-status.json",
         dict(result, checked_at=datetime.now(base.JST).isoformat()),
     )
     return result
 
 
-if __name__ == "__main__":
+def main(runner, due):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[4])
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -43,5 +47,9 @@ if __name__ == "__main__":
     mode.add_argument("--resume", metavar="REASON")
     args = parser.parse_args()
     if args.resume is not None:
-        print(journal.encoded(run(args.project, resume_reason=args.resume)))
-    print(journal.encoded(scheduled(args.project)))
+        print(journal.encoded(runner(args.project, resume_reason=args.resume)))
+    print(journal.encoded(due(args.project)))
+
+
+if __name__ == "__main__":
+    main(run, scheduled)

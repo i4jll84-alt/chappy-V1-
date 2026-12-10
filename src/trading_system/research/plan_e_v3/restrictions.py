@@ -135,7 +135,11 @@ def folder(project, day):
 
 def capture_if_due(project, day, clock):
     cutoff = datetime.combine(date.fromisoformat(day), time(8, 15), JST)
-    if not (project / "config/plan-e-v3.json").is_file() or clock() >= cutoff:
+    enabled = any(
+        (project / "config" / name).is_file()
+        for name in ("plan-e-v3.json", "plan-e-v3-cap980.json")
+    )
+    if not enabled or clock() >= cutoff:
         return None
     directory = folder(project, day)
     receipt = directory / "receipt.json"

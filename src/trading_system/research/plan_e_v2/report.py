@@ -80,6 +80,10 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
         state.update(
             margin_account=True, margin_notional=0.0, maint_ratio=None, total_accrued_interest=0.0
         )
+    calendar_cache = {}
+    managed = "capital_management" in cfg
+    if managed:
+        state.update(store.initial_fields(cfg), peak=cash, halt_ref_peak=cash, halt_active=False)
     with closing(_connection(reader, store)) as db:
         db.execute("BEGIN")
         latest = store.get_state(db)
@@ -175,6 +179,12 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                     if key in lots:
                         raise r.ReportInputError("E duplicate entry lot")
                     lots[key] = dict(shares=qty, entry_price=price, entry_fee=paid, entry_date=day)
+                    if managed:
+                        r.same(
+                            order["cash_effect_yen"],
+                            0.0 if financed else -(qty * price + paid),
+                            "E purchase cash effect",
+                        )
                     if not financed:
                         cash -= qty * price + paid
                 else:
@@ -209,6 +219,12 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                             ),
                         )
                     )
+                    if managed:
+                        r.same(
+                            order["cash_effect_yen"],
+                            net if financed else qty * price - paid,
+                            "E sale cash effect",
+                        )
                     if financed:
                         r.same(entry_fee, order["entry_fee_yen"], "E credit settled entry fee")
                         fees.append(dict(date=day, fee=entry_fee))
@@ -240,6 +256,21 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                         lot.update(accrued_interest=amount, interest_last_calc_date=day)
                 if p["entry_date"] != lot["entry_date"]:
                     raise r.ReportInputError("E holding entry date mismatch")
+            if managed:
+                marked = store.metrics({"positions": list(held.values()), "cash": cash}, cfg)["nav"]
+                cash = store.replay_capital(
+                    day,
+                    state,
+                    list(held.values()),
+                    cash,
+                    marked,
+                    close["orders"],
+                    decision,
+                    close["audit"],
+                    new,
+                    cfg,
+                    store.verified_calendar(reader, day, at, close["refs"], calendar_cache),
+                )
             r.same(new["cash"], cash, "E cash differs from confirmed fills")
             r.same(
                 new["nav"],
@@ -266,6 +297,15 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
         if latest["last_mark"] == asof:
             for field in ("cash", "nav"):
                 r.same(latest[field], state[field], "E current state and confirmed closes disagree")
+            if managed:
+                for field in (
+                    "hwm_equity",
+                    "locked_withdrawal_cash",
+                    "cumulative_withdrawn",
+                    "dd_peak_equity",
+                    "total_wealth",
+                ):
+                    r.same(latest[field], state[field], "E cap980 latest capital mismatch")
             if latest["positions"] != state["positions"]:
                 raise r.ReportInputError("E latest holdings and confirmed close disagree")
     # The seed has a verified balance but no trading-session observations.
@@ -300,7 +340,7 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
         for p in state["positions"]
     )
     r.same(
-        state["nav"],
+        state["nav"] + (state["cumulative_withdrawn"] if managed else 0.0),
         cfg["capital"] + state["realized"] + state["unrealized"],
         "E total PnL mismatch",
     )

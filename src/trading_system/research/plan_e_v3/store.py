@@ -21,37 +21,34 @@ connect = partial(
         "spot_market_value": 0.0,
     },
 )
-export_logs = partial(
-    base.export_logs,
-    expected_hash=CONFIG_HASH,
-    files={
-        **base.FILES,
-        "fwd_daily_gate_log": base.GATE + ["d_margin_guard", "margin_screen", "d_excluded_margin"],
-        "fwd_order_execution_log": base.ORDER
-        + [
-            "trade_type",
-            "interest_yen",
-            "entry_fee_yen",
-            "deferred_entry_fee_yen",
-            "cash_effect_yen",
-            "realized_pnl_yen",
-        ],
-        "fwd_account_audit_log": base.ACCOUNT
-        + [
-            "margin_notional",
-            "maint_ratio",
-            "spot_market_value",
-            "margin_unrealized_pnl",
-            "total_accrued_interest",
-            "collateral_value",
-            "gross_leverage",
-            "open_sell_cash_reserved",
-            "margin_realized_pnl",
-            "margin_interest_paid",
-            "margin_fees_paid",
-        ],
-    },
-)
+LOG_COLUMNS = {
+    **base.FILES,
+    "fwd_daily_gate_log": base.GATE + ["d_margin_guard", "margin_screen", "d_excluded_margin"],
+    "fwd_order_execution_log": base.ORDER
+    + [
+        "trade_type",
+        "interest_yen",
+        "entry_fee_yen",
+        "deferred_entry_fee_yen",
+        "cash_effect_yen",
+        "realized_pnl_yen",
+    ],
+    "fwd_account_audit_log": base.ACCOUNT
+    + [
+        "margin_notional",
+        "maint_ratio",
+        "spot_market_value",
+        "margin_unrealized_pnl",
+        "total_accrued_interest",
+        "collateral_value",
+        "gross_leverage",
+        "open_sell_cash_reserved",
+        "margin_realized_pnl",
+        "margin_interest_paid",
+        "margin_fees_paid",
+    ],
+}
+export_logs = partial(base.export_logs, expected_hash=CONFIG_HASH, files=LOG_COLUMNS)
 encoded, symbol, validate_orders = base.encoded, base.symbol, base.validate_orders
 
 

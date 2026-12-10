@@ -84,7 +84,15 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
     quarter = event(db, "quarters", day)
     if rebalance:
         if quarter and quarter["v_ready"]:
-            for k in ("v_orders", "v_sell", "v_audit", "v_capital", "v_ready", "v_candidate_audit"):
+            for k in (
+                "v_orders",
+                "v_sell",
+                "v_audit",
+                "v_capital",
+                "v_ready",
+                "v_candidate_audit",
+                "withdrawal_plan",
+            ):
                 if k in quarter:
                     doc[k] = quarter[k]
             doc["quarter_recorded_at"] = quarter["recorded_at"]
@@ -119,8 +127,9 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
         doc["d_orders"] = []
         doc["v_orders"] = []
     gate = doc["gate"]
+    sizing = state["effective_equity"] if "capital_management" in cfg else state["nav"]
     doc["d_capital"] = (
-        state["nav"]
+        sizing
         * cfg["d_weight"]
         * (cfg["d"]["headwind_factor"] if gate.get("regime_headwind") else 1.0)
     )
@@ -238,6 +247,9 @@ def close_day(project, db, dec, state, now, cfg, *, journal=journal, executor=No
         for row in v_audit:
             if row.get("exec_qty") is None:
                 row["exec_qty"] = 0
+        if "capital_management" in cfg:
+            calendar_proof = journal.close_flows(project, day, now, dec, flows)
+            refs = [*refs, *calendar_proof]
         audit = journal.reconcile(day, state, new, orders, flows, cfg)
         value = dict(
             orders=orders,

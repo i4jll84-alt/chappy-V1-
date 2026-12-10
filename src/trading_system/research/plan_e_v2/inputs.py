@@ -76,7 +76,8 @@ def _v_decision(
     ordinary execution path. New purchases keep the ordinary capital/15 rule.
     """
     excluded = set()
-    if off:
+    managed = "capital_management" in cfg
+    if off or managed:
         vc = cfg["v"]
         ok = (
             frame.bps.gt(0)
@@ -93,6 +94,9 @@ def _v_decision(
         for row in ranked.to_dict("records"):
             pos = positions.get(row["Code"])
             if pos is None:
+                continue
+            if managed and pos.get("sell_next_open"):
+                excluded.add(row["Code"])
                 continue
             shares, close = pos["shares"], row["Close"]
             if (
@@ -125,7 +129,7 @@ def _v_decision(
         if record["code"] in excluded:
             row = source[record["code"]]
             record.update(
-                action="HEADWIND_SELL",
+                action="HEADWIND_SELL" if off else "DROP_SELL",
                 disclosure_cutoff_ok=bool(row["disclosure_cutoff_ok"]),
                 pbr=_number(row["pbr"]),
                 expected_div_yield=_number(row["div_yield"]),

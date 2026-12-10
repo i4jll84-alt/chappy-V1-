@@ -95,6 +95,27 @@ def status(project, *, store=store, identity=None):
             )
         row["drawdown_pct"] = 100 * (state["nav"] / state["peak"] - 1)
         row["invested_pct"] = 100 * (1 - state["cash"] / state["nav"]) if state["nav"] else None
+        if identity and identity.get("capital_managed"):
+            row.update(
+                {
+                    key: state[key]
+                    for key in (
+                        "equity_cap",
+                        "hwm_equity",
+                        "locked_withdrawal_cash",
+                        "dd_peak_equity",
+                        "cumulative_withdrawn",
+                        "effective_equity",
+                        "usable_cash",
+                        "total_wealth",
+                    )
+                }
+            )
+            row["drawdown_pct"] = (
+                100 * (state["nav"] / state["dd_peak_equity"] - 1)
+                if state["dd_peak_equity"]
+                else None
+            )
         if identity and state["nav"]:
             gross = state["spot_market_value"] + state["margin_notional"]
             row["invested_pct"] = 100 * gross / state["nav"]
