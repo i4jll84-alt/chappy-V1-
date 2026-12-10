@@ -488,6 +488,7 @@ class Launcher:
                         + "（予定・口座監査を参照）"
                         if "a0_5" in report
                         and not (self.project / "config/plan-e-v2.json").is_file()
+                        and not (self.project / "config/plan-e-v3.json").is_file()
                         else ""
                     )
                 )

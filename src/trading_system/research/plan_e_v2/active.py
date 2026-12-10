@@ -32,7 +32,7 @@ def pending(project, day):
     )
 
 
-def fills(project, day, now):
+def fills(project, day, now, *, store=store, forward=forward):
     book, _ = store.roots(project)
     uri = (book / "ledger.sqlite").resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -54,15 +54,19 @@ def fills(project, day, now):
         ]
 
 
-def status(project):
+def status(project, *, store=store, identity=None):
     book, out = store.roots(project)
-    row = dict(
-        adapter="plan_e_v2",
-        name="楽天RSS・現物ペーパー",
-        version="v1-plan-e-v2-frozen",
-        display_name="E（D改40%＋V3 60%・逆風時半減）",
-        capital=5_000_000,
-        execution_model="rakuten_rss_paper",
+    row = (
+        dict(identity)
+        if identity
+        else dict(
+            adapter="plan_e_v2",
+            name="楽天RSS・現物ペーパー",
+            version="v1-plan-e-v2-frozen",
+            display_name="E（D改40%＋V3 60%・逆風時半減）",
+            capital=5_000_000,
+            execution_model="rakuten_rss_paper",
+        )
     )
     try:
         state = json.loads((book / "state.json").read_bytes())
@@ -76,8 +80,24 @@ def status(project):
                 for key in ("cash", "nav", "positions", "last_mark", "risk_state", "halt_active")
             }
         )
+        if identity:
+            row.update(
+                {
+                    k: state.get(k)
+                    for k in (
+                        "maint_ratio",
+                        "margin_notional",
+                        "total_accrued_interest",
+                        "spot_market_value",
+                        "margin_unrealized_pnl",
+                    )
+                }
+            )
         row["drawdown_pct"] = 100 * (state["nav"] / state["peak"] - 1)
         row["invested_pct"] = 100 * (1 - state["cash"] / state["nav"]) if state["nav"] else None
+        if identity and state["nav"]:
+            gross = state["spot_market_value"] + state["margin_notional"]
+            row["invested_pct"] = 100 * gross / state["nav"]
         row["holdings_date"] = state["last_mark"]
         if (out / "monitor_status.json").is_file():
             monitor = json.loads((out / "monitor_status.json").read_bytes())

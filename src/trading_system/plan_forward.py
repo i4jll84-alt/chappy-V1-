@@ -393,11 +393,13 @@ def run_due(project, *, now=None, recovery_signal=None, account_ids=None):
 
 def include_plan_e(root, report):
     """Read the independently journaled Plan E status for V1's paper-account views."""
-    from trading_system.research.plan_e_v2 import active
+    from trading_system.plan_e_accounts import snapshots
 
-    if active.present(root.parent.parent):
-        report["plans"] = {"E": active.status(root.parent.parent)}
-        report["checked_at"] = report["plans"]["E"].get("checked_at")
+    selected = snapshots(root.parent.parent)
+    if selected:
+        report["plans"] = selected
+        stamps = [row.get("checked_at") for row in report["plans"].values()]
+        report["checked_at"] = min(stamps) if all(stamps) else None
         report["status"] = summary_status(report["plans"])
         return
     if not (root.parent.parent / "config/plan-e-v1.json").is_file():
@@ -437,22 +439,20 @@ def main(argv=None):
         try:
             result = run_evening(opts.project)
         finally:
-            from trading_system.research.plan_e_v2 import active
+            from trading_system.plan_e_accounts import scheduled
 
-            if active.present(opts.project):
-                active.scheduled(opts.project)
+            scheduled(opts.project)
     elif opts.catch_up:
         from trading_system.plan_startup import run_startup
 
         try:
             result = run_startup(opts.project)
         finally:
-            from trading_system.research.plan_e_v2 import active
+            from trading_system.plan_e_accounts import scheduled
 
-            if active.present(opts.project):
-                active.scheduled(opts.project)
+            scheduled(opts.project)
     elif opts.due:
-        from trading_system.research.plan_e_v2 import active as plan_e_forward
+        from trading_system import plan_e_accounts as plan_e_forward
 
         result = run_due(opts.project)
         plan_e_forward.scheduled(opts.project)

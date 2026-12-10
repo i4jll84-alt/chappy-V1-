@@ -257,6 +257,11 @@ def export(db, out, cfg):
     All historical metrics reflect the currently retained journal, including
     later reconciliations; this is not a historic as-of reconstruction.
     """
+    credit = cfg.get("plan_id") == "plan_e_v3"
+    credit_fields = (
+        "spot_market_value margin_notional maint_ratio total_accrued_interest "
+        "margin_interest_paid margin_fees_paid collateral_value gross_leverage"
+    ).split()
     out = Path(out)
     decisions, closes, reviews = (_load(db, t) for t in ("decisions", "closes", "reviews"))
     resumes = [json.loads(r[0]) for r in db.execute("SELECT body FROM resumes ORDER BY id")]
@@ -324,6 +329,22 @@ def export(db, out, cfg):
                     row["investment_ratio"] = (row["d_market_value"] + row["v_market_value"]) / row[
                         "nav"
                     ]
+            if credit:
+                row.update({key: audit.get(key) for key in credit_fields})
+                row["investment_ratio"] = audit.get("gross_leverage")
+                threshold = cfg["margin"]["min_maint_ratio_for_new_entry"]
+                if _number(row["maint_ratio"]) and row["maint_ratio"] < threshold:
+                    alerts.append(
+                        _alert(
+                            day,
+                            "WARNING",
+                            "MARGIN_HOLD",
+                            "D",
+                            row["maint_ratio"],
+                            threshold,
+                            "引け維持率が100%未満。翌営業日のD新規信用買いを停止。",
+                        )
+                    )
             cost = _cost(day_orders, 0)
             for key in (
                 "pending_order_count",
@@ -499,6 +520,17 @@ def export(db, out, cfg):
     paths = {}
     for key, rows in (("daily", daily), ("orders", orders), ("costs", costs), ("alerts", alerts)):
         name, columns = FILES[key]
+        if credit and key == "daily":
+            columns = columns + credit_fields
+        if credit and key == "orders":
+            columns = columns + [
+                "trade_type",
+                "interest_yen",
+                "entry_fee_yen",
+                "deferred_entry_fee_yen",
+                "cash_effect_yen",
+                "realized_pnl_yen",
+            ]
         stream = io.StringIO(newline="")
         writer = csv.DictWriter(
             stream, fieldnames=columns, extrasaction="ignore", lineterminator="\n"

@@ -70,11 +70,22 @@ def saved_prices(project, now):
 
 
 def positions(project, key, plan):
-    if key == "E" or plan.get("adapter") == "shared_c_forward":
+    if key in {"E", "E_v3"} or plan.get("adapter") == "shared_c_forward":
         result = []
         for pos in sorted(plan["positions"], key=lambda p: (p["code"], p["strategy"])):
             price, shares = positive(pos["entry_price"]), positive(pos["shares"])
             fee = Decimal(str(pos["entry_fee"]))
+            if (
+                key == "E_v3"
+                and pos["trade_type"] != {"D": "MARGIN_LONG", "V": "SPOT"}[pos["strategy"]]
+            ):
+                raise ValueError("invalid paper financing type")
+            margin = key == "E_v3" and pos["trade_type"] == "MARGIN_LONG"
+            if margin and "accrued_interest" not in pos:
+                raise ValueError("missing margin interest")
+            accrued = Decimal(str(pos.get("accrued_interest", 0)))
+            if not accrued.is_finite() or accrued < 0:
+                raise ValueError("invalid margin interest")
             if price is None or shares is None or not fee.is_finite() or fee < 0:
                 raise ValueError("invalid paper holding")
             result.append(
@@ -84,9 +95,18 @@ def positions(project, key, plan):
                     shares=shares,
                     entry_date=pos["entry_date"],
                     entry_price=price,
-                    acquisition_cost=price * shares + fee,
+                    acquisition_cost=price * shares + (accrued if margin else fee),
                     holding_date=plan.get("last_mark"),
-                    note=pos["strategy"],
+                    note=pos["strategy"]
+                    + (
+                        "／信用買い・未払金利控除済み・売買費用は決済時控除"
+                        if margin
+                        else "／現物"
+                        if key == "E_v3"
+                        else ""
+                    ),
+                    accrued_interest=Decimal(str(pos.get("accrued_interest", 0))),
+                    trade_type=pos.get("trade_type", "cash"),
                 )
             )
         return result
@@ -184,8 +204,18 @@ def positions(project, key, plan):
 
 def holdings_snapshot(project, plans, now):
     rows, statuses = [], []
-    if (project / "config/plan-e-v2.json").is_file():
-        plans = {"E": plans.get("E", {"display_name": "プランE"})}
+    if (project / "config/plan-e-v2.json").is_file() or (
+        project / "config/plan-e-v3.json"
+    ).is_file():
+        ids = {
+            key: label
+            for key, label, file in (
+                ("E", "プランE", "plan-e-v2.json"),
+                ("E_v3", "プランE（信用買いあり）", "plan-e-v3.json"),
+            )
+            if (project / "config" / file).is_file()
+        }
+        plans = {key: plans.get(key, {"display_name": label}) for key, label in ids.items()}
         expected = plans
     else:
         expected = (

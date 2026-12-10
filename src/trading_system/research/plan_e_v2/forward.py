@@ -54,8 +54,9 @@ def dump(path, value):
     atomic_write(path, journal.encoded(value).encode("utf-8"), sharing_retries=3)
 
 
-def observe(project, db, signal, day, clock, cfg):
-    from . import inputs
+def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_reader=None):
+    if input_reader is None:
+        from . import inputs as input_reader
 
     previous = event(db, "decisions", day)
     if previous:
@@ -64,7 +65,7 @@ def observe(project, db, signal, day, clock, cfg):
     snap = stamp(day, 8, 15)
     before_open = clock() < stamp(day, 9, 0)
     try:
-        doc = inputs.prepare(project, signal, day, snap, state, cfg)
+        doc = input_reader.prepare(project, signal, day, snap, state, cfg)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         doc = dict(
             gate={},
@@ -123,6 +124,8 @@ def observe(project, db, signal, day, clock, cfg):
         * cfg["d_weight"]
         * (cfg["d"]["headwind_factor"] if gate.get("regime_headwind") else 1.0)
     )
+    if gate.get("d_margin_guard"):
+        doc["d_capital"] = 0.0
     gate.setdefault("jsf_ready_at_0815", None)
     gate["batch_error_count"] = len(doc["errors"])
     gate["d_preopen_candidate_count"] = len(doc["d_orders"])
@@ -157,7 +160,9 @@ def observe(project, db, signal, day, clock, cfg):
     return doc
 
 
-def quarter_close(project, db, state, day, next_day, clock, cfg):
+def quarter_close(
+    project, db, state, day, next_day, clock, cfg, *, journal=journal, input_reader=None
+):
     now = clock()
     if day[:7] == next_day[:7] or int(day[5:7]) not in cfg["v"]["months"]:
         return
@@ -165,9 +170,10 @@ def quarter_close(project, db, state, day, next_day, clock, cfg):
         return
     if event(db, "quarters", next_day):
         return
-    from .inputs import prepare_quarter
+    if input_reader is None:
+        from . import inputs as input_reader
 
-    q = prepare_quarter(project, day, next_day, now, state, cfg)
+    q = input_reader.prepare_quarter(project, day, next_day, now, state, cfg)
     if any(e.get("strategy") == "corporate" for e in q["errors"]):
         # The morning JPX archive may precede the signal day's ex-rights file.
         from trading_system.research.shared_c_inputs import capture_public
@@ -179,7 +185,7 @@ def quarter_close(project, db, state, day, next_day, clock, cfg):
             if 0 < delay <= 2:
                 sleep(delay)
             now = clock()
-            q = prepare_quarter(project, day, next_day, now, state, cfg)
+            q = input_reader.prepare_quarter(project, day, next_day, now, state, cfg)
         except (ValueError, OSError, httpx.HTTPError) as exc:
             q["errors"].append(err(exc))
     q.update(
@@ -192,10 +198,11 @@ def quarter_close(project, db, state, day, next_day, clock, cfg):
         dump(journal.roots(project)[0] / "sessions" / next_day / "quarter-input-review.json", q)
 
 
-def close_day(project, db, dec, state, now, cfg):
+def close_day(project, db, dec, state, now, cfg, *, journal=journal, executor=None):
     from trading_system.research import shared_c_inputs as inputs
 
-    from . import execution
+    if executor is None:
+        from . import execution as executor
 
     day = dec["target"]
     if state["last_mark"] != dec["signal"]:
@@ -217,7 +224,7 @@ def close_day(project, db, dec, state, now, cfg):
     try:
         if tracked:
             bars = inputs.close_frame(project, day, now, tracked)
-            new, orders, v_audit, flows, evidence = execution.settle(project, dec, state, bars, cfg)
+            new, orders, v_audit, flows, evidence = executor.settle(project, dec, state, bars, cfg)
             refs = bars.attrs.get("refs", [])
         else:
             new = dict(state, last_mark=day)
@@ -265,7 +272,9 @@ def close_day(project, db, dec, state, now, cfg):
         return False
 
 
-def run(project, *, now=None, resume_reason=None):
+def run(
+    project, *, now=None, resume_reason=None, journal=journal, input_reader=None, executor=None
+):
     project = Path(project).resolve()
     cfg = journal.config(project)
     book, out = journal.roots(project)
@@ -345,7 +354,9 @@ def run(project, *, now=None, resume_reason=None):
         if clock() < stamp(day, 8, 15):
             return {"status": "waiting_0815", "last_mark": state["last_mark"]}
         # An earlier board review must not suppress today's real 08:15 observation.
-        today = observe(project, db, signal, day, clock, cfg)
+        today = observe(
+            project, db, signal, day, clock, cfg, journal=journal, input_reader=input_reader
+        )
         dump(book / "sessions" / day / "decision.json", today)
         if clock() >= stamp(day, 16, 30):
             # Walk every missing session. Missed mornings never generate retrospective buys.
@@ -353,10 +364,19 @@ def run(project, *, now=None, resume_reason=None):
                 seq = calendar(project, state["last_mark"], clock())
                 nxt = min(d for d in seq if d > state["last_mark"])
                 doc = event(db, "decisions", nxt) or observe(
-                    project, db, state["last_mark"], nxt, clock, cfg
+                    project,
+                    db,
+                    state["last_mark"],
+                    nxt,
+                    clock,
+                    cfg,
+                    journal=journal,
+                    input_reader=input_reader,
                 )
                 dump(book / "sessions" / nxt / "decision.json", doc)
-                if not close_day(project, db, doc, state, clock(), cfg):
+                if not close_day(
+                    project, db, doc, state, clock(), cfg, journal=journal, executor=executor
+                ):
                     if nxt != day:
                         with db:
                             db.execute(
@@ -376,7 +396,17 @@ def run(project, *, now=None, resume_reason=None):
                 state = journal.get_state(db)
             if state["last_mark"] == day:
                 following = min(d for d in sessions if d > day)
-                quarter_close(project, db, state, day, following, clock, cfg)
+                quarter_close(
+                    project,
+                    db,
+                    state,
+                    day,
+                    following,
+                    clock,
+                    cfg,
+                    journal=journal,
+                    input_reader=input_reader,
+                )
         state = publish()
         pending = db.execute("SELECT day FROM reviews ORDER BY day LIMIT 1").fetchone()
         return dict(
@@ -419,7 +449,7 @@ def scheduled(project, *, now=None):
     return result
 
 
-def watch_codes(project, day):
+def watch_codes(project, day, *, journal=journal):
     book, _ = journal.roots(project)
     path = book / "sessions" / day / "decision.json"
     if not path.exists():

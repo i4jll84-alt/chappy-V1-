@@ -323,8 +323,9 @@ def _scheduled(project, clock=lambda: datetime.now(policy.JST)):
     keys = [
         key for key in active(project, dates[-1]) if not decision_path(project, key, day).is_file()
     ]
-    from trading_system.research.plan_e_v2 import active as plan_e
+    from trading_system import plan_e_accounts as plan_e
 
+    selected_e = plan_e.adapters(project)
     e_pending = plan_e.pending(project, day)
     if not keys and not e_pending:
         return "frozen"
@@ -337,6 +338,10 @@ def _scheduled(project, clock=lambda: datetime.now(policy.JST)):
     if moment < cutoff:
         scheduled_at = datetime.fromisoformat(day + "T" + slot + ":00+09:00")
         acquire(project, day, dates, scheduled_at, slot, cutoff, clock)
+        if "E_v3" in selected_e:
+            from trading_system.research.plan_e_v3.inputs import capture_if_due
+
+            capture_if_due(project, day, clock)
     if (e_pending or "C_SHARED" in keys) and clock() < cutoff:
         from trading_system.research.shared_c_inputs import capture_public
 
@@ -376,7 +381,7 @@ def _scheduled(project, clock=lambda: datetime.now(policy.JST)):
 
 
 def scheduled(project, clock=lambda: datetime.now(policy.JST)):
-    from trading_system.research.plan_e_v2 import active as plan_e_forward
+    from trading_system import plan_e_accounts as plan_e_forward
 
     try:
         return _scheduled(project, clock)

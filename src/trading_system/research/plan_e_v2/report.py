@@ -43,7 +43,7 @@ def _stamp(value, now):
     return at
 
 
-def _connection(reader):
+def _connection(reader, store=store):
     path = reader.track(store.roots(reader.project)[0] / "ledger.sqlite")
     wal = path.with_name(path.name + "-wal")
     if wal.exists():
@@ -51,7 +51,7 @@ def _connection(reader):
     return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
 
-def _decision(value, day, now):
+def _decision(value, day, now, store=store):
     r = _api()
     recorded = _stamp(value["recorded_at"], now)
     cutoff = _stamp(value["cutoff"], now)
@@ -70,13 +70,17 @@ def _decision(value, day, now):
         raise r.ReportInputError("E purchase decision was not frozen before opening")
 
 
-def account(reader, plan, asof, required):
+def account(reader, plan, asof, required, *, store=store, credit=False):
     r = _api()
     cfg = store.config(reader.project)
     lots, trades, fees = {}, [], []
     cash = float(cfg["capital"])
     state = dict(cash=cash, nav=cash, last_mark=cfg["seed_date"], positions=[])
-    with closing(_connection(reader)) as db:
+    if credit:
+        state.update(
+            margin_account=True, margin_notional=0.0, maint_ratio=None, total_accrued_interest=0.0
+        )
+    with closing(_connection(reader, store)) as db:
         db.execute("BEGIN")
         latest = store.get_state(db)
         rows = db.execute(
@@ -98,7 +102,7 @@ def account(reader, plan, asof, required):
             if not decision_row:
                 raise r.ReportInputError("E confirmed close has no saved decision")
             decision = json.loads(decision_row[0])
-            _decision(decision, day, reader.now)
+            _decision(decision, day, reader.now, store)
             if decision["signal"] != state["last_mark"]:
                 raise r.ReportInputError("E nonconsecutive account close")
             # The corporate operations used by execution are explicitly embedded
@@ -157,7 +161,11 @@ def account(reader, plan, asof, required):
                 ]
                 if len(proof) != 1:
                     raise r.ReportInputError("E fill board evidence missing or ambiguous")
-                fees.append(dict(date=day, fee=paid))
+                financed = credit and order["strategy"] == "D"
+                if credit and order["trade_type"] != ("MARGIN_LONG" if financed else "SPOT"):
+                    raise r.ReportInputError("E credit fill funding mismatch")
+                if not financed or order["side"] == "SELL":
+                    fees.append(dict(date=day, fee=paid))
                 key = order["strategy"], order["code"]
                 if order["side"] == "BUY":
                     candidates = decision.get("d_orders" if key[0] == "D" else "v_orders", [])
@@ -167,13 +175,21 @@ def account(reader, plan, asof, required):
                     if key in lots:
                         raise r.ReportInputError("E duplicate entry lot")
                     lots[key] = dict(shares=qty, entry_price=price, entry_fee=paid, entry_date=day)
-                    cash -= qty * price + paid
+                    if not financed:
+                        cash -= qty * price + paid
                 else:
                     lot = lots.get(key)
                     if lot is None or qty > lot["shares"]:
                         raise r.ReportInputError("E sale has no verified entry basis")
                     entry_fee = lot["entry_fee"] * qty / lot["shares"]
-                    net = (price - lot["entry_price"]) * qty - entry_fee - paid
+                    interest = r.number(order["interest_yen"]) if financed else 0.0
+                    if financed:
+                        r.same(
+                            interest,
+                            store.interest(lot, day, cfg),
+                            "E credit settlement interest mismatch",
+                        )
+                    net = (price - lot["entry_price"]) * qty - entry_fee - paid - interest
                     trades.append(
                         dict(
                             code=key[1][:4],
@@ -186,9 +202,19 @@ def account(reader, plan, asof, required):
                             entry_price=lot["entry_price"],
                             exit_price=price,
                             fees=entry_fee + paid,
+                            **(
+                                {"interest": interest, "trade_type": order["trade_type"]}
+                                if credit
+                                else {}
+                            ),
                         )
                     )
-                    cash += qty * price - paid
+                    if financed:
+                        r.same(entry_fee, order["entry_fee_yen"], "E credit settled entry fee")
+                        fees.append(dict(date=day, fee=entry_fee))
+                        cash += net
+                    else:
+                        cash += qty * price - paid
                     lot["shares"] -= qty
                     lot["entry_fee"] -= entry_fee
                     if not lot["shares"]:
@@ -203,14 +229,37 @@ def account(reader, plan, asof, required):
                 lot = lots[key]
                 for field in ("shares", "entry_price", "entry_fee"):
                     r.same(p[field], lot[field], "E holding cost basis mismatch")
+                if credit:
+                    if p["trade_type"] != ("MARGIN_LONG" if key[0] == "D" else "SPOT"):
+                        raise r.ReportInputError("E holding funding mismatch")
+                    if key[0] == "D":
+                        amount = store.interest(lot, day, cfg)
+                        r.same(p["accrued_interest"], amount, "E credit accrued interest mismatch")
+                        if p.get("interest_last_calc_date") != day:
+                            raise r.ReportInputError("E credit accrual date mismatch")
+                        lot.update(accrued_interest=amount, interest_last_calc_date=day)
                 if p["entry_date"] != lot["entry_date"]:
                     raise r.ReportInputError("E holding entry date mismatch")
             r.same(new["cash"], cash, "E cash differs from confirmed fills")
             r.same(
                 new["nav"],
-                cash + sum(r.number(p["mark"]) * r.number(p["shares"]) for p in held.values()),
+                cash
+                + sum(
+                    (r.number(p["mark"]) - r.number(p["entry_price"])) * r.number(p["shares"])
+                    - r.number(p["accrued_interest"])
+                    if credit and p["trade_type"] == "MARGIN_LONG"
+                    else r.number(p["mark"]) * r.number(p["shares"])
+                    for p in held.values()
+                ),
                 "E marked NAV mismatch",
             )
+            if credit:
+                values = store.metrics(new, cfg)
+                for name in ("margin_notional", "total_accrued_interest", "maint_ratio"):
+                    for snapshot in (new, close["audit"]):
+                        if values[name] is None and snapshot.get(name) is None:
+                            continue
+                        r.same(snapshot[name], values[name], "E credit account metric mismatch")
             r.same(close["audit"]["cash_recon_diff_yen"], 0, "E cash audit unresolved")
             r.same(close["audit"]["ending_equity"], new["nav"], "E close audit NAV mismatch")
             state = deepcopy(new)
@@ -237,9 +286,18 @@ def account(reader, plan, asof, required):
         theory_slip_bp=session_costs.get("theory_slip_bp"),
         total_cost_bp=session_costs.get("total_cost_bp"),
     )
+    if credit:
+        state["margin_account"] = True
+        state["paper_monitor"].update(
+            maint_ratio=state.get("maint_ratio"),
+            margin_notional=state.get("margin_notional"),
+            total_accrued_interest=state.get("total_accrued_interest"),
+        )
     state["realized"] = sum(t["net"] for t in trades)
     state["unrealized"] = sum(
-        (p["mark"] - p["entry_price"]) * p["shares"] - p["entry_fee"] for p in state["positions"]
+        (p["mark"] - p["entry_price"]) * p["shares"]
+        - (p["accrued_interest"] if credit and p["trade_type"] == "MARGIN_LONG" else p["entry_fee"])
+        for p in state["positions"]
     )
     r.same(
         state["nav"],
@@ -259,7 +317,10 @@ def holdings(state, prices, master, asof):
             raise r.ReportInputError("E holding official close missing or stale")
         current = r.number(price["C"])
         r.same(current, p["mark"], "E official and saved close disagree")
-        cost = p["shares"] * p["entry_price"] + p["entry_fee"]
+        financed = p.get("trade_type") == "MARGIN_LONG"
+        cost = p["shares"] * p["entry_price"] + (
+            p["accrued_interest"] if financed else p["entry_fee"]
+        )
         value = p["shares"] * current
         rows.append(
             dict(
@@ -277,21 +338,31 @@ def holdings(state, prices, master, asof):
                 entry_fee=p["entry_fee"],
                 unrealized_jpy=value - cost,
                 unrealized_pct=(value / cost - 1) * 100,
-                note="取得費用込み。将来の売却費用は未控除",
+                note="制度信用買い。未払金利控除後、往復手数料は返済時に計上"
+                if financed
+                else "取得費用込み。将来の売却費用は未控除",
+                **(
+                    {
+                        "trade_type": p["trade_type"],
+                        "accrued_interest": p.get("accrued_interest", 0),
+                    }
+                    if "trade_type" in p
+                    else {}
+                ),
             )
         )
     r.same(sum(p["unrealized_jpy"] for p in rows), state["unrealized"], "E unrealized mismatch")
     return rows
 
 
-def planned(reader, plan, state, next_day, master):
+def planned(reader, plan, state, next_day, master, *, store=store, credit=False):
     r = _api()
-    with closing(_connection(reader)) as db:
+    with closing(_connection(reader, store)) as db:
         row = db.execute("SELECT body FROM decisions WHERE day=?", (next_day,)).fetchone()
     if not row:
         raise r.ReportInputError("翌立会日08:15の買付判定は未記録です。")
     decision = json.loads(row[0])
-    _decision(decision, next_day, reader.now)
+    _decision(decision, next_day, reader.now, store)
     if decision["signal"] != state["last_mark"]:
         raise r.ReportInputError("E next decision uses stale account")
     book, _ = store.roots(reader.project)
@@ -321,6 +392,12 @@ def planned(reader, plan, state, next_day, master):
                     status="canceled_stopped" if stopped else "conditional",
                     reason="停止スイッチにより新規停止"
                     if stopped
+                    else (
+                        "寄付板・信用余力・維持率で数量確定"
+                        if strategy == "D"
+                        else "寄付板・寄付前現金で数量確定"
+                    )
+                    if credit
                     else "寄付板・売却後現金・手数料確認後に数量確定。模擬指示",
                 )
             )

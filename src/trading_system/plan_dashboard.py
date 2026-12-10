@@ -137,7 +137,7 @@ def account_line(plan):
         label = "寄付候補確定" if plan.get("picks") else "判定済・候補0"
     elif state == "ready" and plan.get("candidates") == 0:
         label = "判定済・候補0"
-    risk_visible = plan.get("adapter") == "plan_e_v2" and state not in {
+    risk_visible = plan.get("adapter") in {"plan_e_v2", "plan_e_v3"} and state not in {
         "operator_stop",
         "error",
         "calendar_unconfirmed",
@@ -204,9 +204,13 @@ def saved_evening_work(project, now, recovery):
     return f"{target} の記録　　日足 {daily_text}　　引け処理 {evening_text}"
 
 
-def plan_e_morning(root, day):
+def plan_e_morning(root, day, key="E"):
     """Read this session's E receipt; never borrow an old multi-account report."""
-    from trading_system.research.plan_e_v2 import store
+    if key == "E_v3":
+        from trading_system.research.plan_e_v3 import active, store
+    else:
+        from trading_system.research.plan_e_v2 import active, store
+    label_name = "プランE（信用買いあり）" if key == "E_v3" else "プランE"
 
     path = store.roots(root.parent.parent)[0] / "sessions" / day / "decision.json"
     doc, issue = read_report(path)
@@ -214,8 +218,6 @@ def plan_e_morning(root, day):
         if issue == "記録待ち":
             # Only the seed day may advertise the explicitly recorded first
             # session. Do not infer a weekday/calendar date in the UI.
-            from trading_system.research.plan_e_v2 import active
-
             try:
                 cfg = store.config(root.parent.parent)
                 current = active.status(root.parent.parent)
@@ -238,8 +240,8 @@ def plan_e_morning(root, day):
                         seed_date=day,
                         label="初回判定待ち",
                         plans={
-                            "E": dict(
-                                display_name="プランE",
+                            key: dict(
+                                display_name=label_name,
                                 label=note,
                                 source_note=note,
                                 state="waiting_first_gate",
@@ -285,12 +287,12 @@ def plan_e_morning(root, day):
         signal_date=doc.get("signal"),
         state="recorded",
         label=label,
-        source="plan_e_v2",
+        source="plan_e_v3" if key == "E_v3" else "plan_e_v2",
         decision_at=doc["recorded_at"],
         started_at=doc.get("cutoff"),
         plans={
-            "E": dict(
-                display_name="プランE",
+            key: dict(
+                display_name=label_name,
                 state="recorded",
                 label=note,
                 decision_at=doc["recorded_at"],
@@ -306,6 +308,24 @@ def plan_e_morning(root, day):
 
 def morning_check(root, day):
     """Use the trade date itself as evidence; yesterday's success cannot cover today."""
+    if (root.parent.parent / "config/plan-e-v3.json").is_file():
+        from trading_system.plan_e_accounts import adapters
+
+        reports, plans = [], {}
+        for key in adapters(root.parent.parent):
+            row, error = plan_e_morning(root, day, key)
+            name = "プランE（信用買いあり）" if key == "E_v3" else "プランE"
+            if error:
+                plans[key] = dict(
+                    display_name=name, label=error, source_note=error, state="pending"
+                )
+                reports.append(name + "：" + error)
+            else:
+                plans.update(row["plans"])
+                reports.append(name + "：" + morning_evidence(row, day, None))
+        return dict(
+            target=day, source="plan_e_accounts", plans=plans, evidence="\n".join(reports)
+        ), None
     if (root.parent.parent / "config/plan-e-v2.json").is_file():
         return plan_e_morning(root, day)
     report, issue = read_report(root / "morning-check" / (day + ".json"))
@@ -337,12 +357,14 @@ def morning_text(value):
 def morning_evidence(report, day, issue, expired=False):
     if issue:
         return f"対象寄付日 {day}　　{issue}"
+    if report.get("source") == "plan_e_accounts":
+        return report["evidence"]
     if report.get("source") == "plan_e_seed":
         return (
             f"プランE　初回判定待ち・{report['target']} 08:15 JST\n"
             f"初期残高日 {report['seed_date']}　保存された初回対象寄付日を表示"
         )
-    if report.get("source") == "plan_e_v2":
+    if report.get("source") in {"plan_e_v2", "plan_e_v3"}:
         return (
             f"プランE　対象寄付日 {day}　選定日 {report.get('signal_date') or '—'}\n"
             f"判定記録 {clock_label(report.get('decision_at'))}　{report.get('label', '')}"
@@ -445,7 +467,9 @@ class PlanDashboard:
         self.notebook = notebook
 
         status_tab = ttk.Frame(notebook)
-        self.e_only = (project / "config/plan-e-v2.json").is_file()
+        self.e_only = any(
+            (project / "config" / file).is_file() for file in ("plan-e-v2.json", "plan-e-v3.json")
+        )
         notebook.add(status_tab, text="プランEの稼働状況" if self.e_only else "各プランの稼働状況")
         canvas = tk.Canvas(status_tab, highlightthickness=0)
         scrollbar = ttk.Scrollbar(status_tab, orient="vertical", command=canvas.yview)
@@ -702,7 +726,7 @@ class PlanDashboard:
         self.saved_label.set(saved_evening_work(self.project, now, self.last_values[2]))
         self.schedule_label.set(
             "07:40 寄付前確認　　08:15 プランE日証金判定　　平日22:00 引け処理"
-            if (self.project / "config/plan-e-v2.json").is_file()
+            if self.e_only
             else "07:40 寄付前確認　　平日22:00 日足保存・情報取得・引け処理"
         )
         self.check_morning(now, opening)
@@ -874,14 +898,16 @@ class PlanDashboard:
         self.checked.set(
             "ペーパー口座　　最終確認 " + (summary_issue or clock_label(summary.get("checked_at")))
         )
-        e_plan = plans.get("E", {})
-        if e_plan.get("adapter") == "plan_e_v2":
+        for e_key in ("E", "E_v3"):
+            e_plan = plans.get(e_key, {})
             messages = e_plan.get("alerts") or []
             if messages:
-                self.checked.set(self.checked.get() + "　" + "／".join(messages))
-                notice = (e_plan.get("last_mark"), tuple(messages))
-                if getattr(self, "_e_notice", None) != notice:
-                    self._e_notice = notice
+                self.checked.set(self.checked.get() + "　" + e_key + "：" + "／".join(messages))
+                notice = (e_key, e_plan.get("last_mark"), tuple(messages))
+                notices = getattr(self, "_e_notices", {})
+                if notices.get(e_key) != notice:
+                    notices[e_key] = notice
+                    self._e_notices = notices
                     self.frame.bell()
         self.plans = summary.get("plans", {})
         if not isinstance(self.plans, dict) or not all(
@@ -1014,9 +1040,18 @@ class PlanDashboard:
             + (f"\n{issue}" if issue else "")
             + (f"\n朝の判定根拠　{source}" if source else "")
         )
-        if plan.get("adapter") == "plan_e_v2":
+        if plan.get("adapter") in {"plan_e_v2", "plan_e_v3"}:
             dd, invested = plan.get("drawdown_pct"), plan.get("invested_pct")
-            summary += "\n通常 D40%／V60%　逆風時 D20%／V30%　楽天RSS受信板・現物"
+            if plan.get("adapter") == "plan_e_v3":
+                summary += "\n楽天RSS受信板・信用買いあり（独立ペーパー口座）"
+                ratio = plan.get("maint_ratio")
+                summary += (
+                    f"\n信用建玉 {yen(plan.get('margin_notional'))}　"
+                    f"未払金利 {yen(plan.get('total_accrued_interest'))}"
+                )
+                summary += f"　維持率 {ratio:.2%}" if ratio is not None else "　維持率 未確認"
+            else:
+                summary += "\n通常 D40%／V60%　逆風時 D20%／V30%　楽天RSS受信板・現物"
             if dd is not None and invested is not None:
                 summary += f"\nDD {dd:.2f}%　投資比率 {invested:.2f}%　最終評価 {line[4]}"
             # Current morning proof is independent of an older saved batch summary.

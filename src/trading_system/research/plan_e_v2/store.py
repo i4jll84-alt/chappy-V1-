@@ -62,15 +62,15 @@ def encoded(value):
     )
 
 
-def config(project):
+def config(project, *, filename="plan-e-v2.json", expected_hash=CONFIG_HASH):
     def unique(pairs):
         obj = dict(pairs)
         if len(pairs) != len(obj):
             raise ValueError("plan_e_duplicate_parameter")
         return obj
 
-    data = json.loads((project / "config/plan-e-v2.json").read_bytes(), object_pairs_hook=unique)
-    if hashlib.sha256(encoded(data).encode()).hexdigest() != CONFIG_HASH:
+    data = json.loads((project / "config" / filename).read_bytes(), object_pairs_hook=unique)
+    if hashlib.sha256(encoded(data).encode()).hexdigest() != expected_hash:
         raise ValueError("plan_e_frozen_config_changed")
 
     def freeze(v):
@@ -87,7 +87,7 @@ def roots(project):
     return project / "data/plan-forward/accounts/E_v2", project / "logs/forward_e_v2"
 
 
-def connect(book, cfg):
+def connect(book, cfg, *, expected_hash=CONFIG_HASH, initial_fields=None):
     book.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(book / "ledger.sqlite")
     try:
@@ -109,19 +109,22 @@ def connect(book, cfg):
             halt_ref_peak=cfg["capital"],
             halt_active=False,
             risk_state="NORMAL",
+            **(initial_fields or {}),
         )
         with db:
-            db.execute("INSERT OR IGNORE INTO state VALUES(1,?,?)", (CONFIG_HASH, encoded(initial)))
-        get_state(db)
+            db.execute(
+                "INSERT OR IGNORE INTO state VALUES(1,?,?)", (expected_hash, encoded(initial))
+            )
+        get_state(db, expected_hash=expected_hash)
         return db
     except BaseException:
         db.close()
         raise
 
 
-def get_state(db):
+def get_state(db, *, expected_hash=CONFIG_HASH):
     h, body = db.execute("SELECT config_hash,body FROM state WHERE id=1").fetchone()
-    if h != CONFIG_HASH:
+    if h != expected_hash:
         raise ValueError("plan_e_ledger_config_mismatch")
     return json.loads(body)
 
@@ -237,11 +240,11 @@ def reconcile(day, old, new, orders, flows, cfg):
     )
 
 
-def resume(db, cfg, now, reason):
+def resume(db, cfg, now, reason, *, expected_hash=CONFIG_HASH):
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("plan_e_resume_reason_required")
     with db:
-        current = get_state(db)
+        current = get_state(db, expected_hash=expected_hash)
         if not current["halt_active"]:
             raise ValueError("plan_e_not_halted")
         if db.execute("SELECT 1 FROM reviews LIMIT 1").fetchone():
@@ -266,10 +269,10 @@ def resume(db, cfg, now, reason):
     return event
 
 
-def export_logs(db, out, cfg):
+def export_logs(db, out, cfg, *, expected_hash=CONFIG_HASH, files=FILES):
     closes = {d: json.loads(b) for d, b in db.execute("SELECT day,body FROM closes ORDER BY day")}
     reviews = {d: json.loads(b) for d, b in db.execute("SELECT day,body FROM reviews ORDER BY day")}
-    rows = {name: [] for name in FILES}
+    rows = {name: [] for name in files}
     for day, body in db.execute("SELECT day,body FROM decisions ORDER BY day"):
         dec = json.loads(body)
         close = closes.get(day)
@@ -283,7 +286,7 @@ def export_logs(db, out, cfg):
                 and quarter["recorded_at"] == dec.get("quarter_recorded_at")
                 and quarter.get("target") == day
                 and quarter.get("signal") == dec.get("signal")
-                and quarter.get("config_hash") == dec["config_hash"] == CONFIG_HASH
+                and quarter.get("config_hash") == dec["config_hash"] == expected_hash
             )
             gate["v_quarter_sealed"] = sealed
             gate["v_audit_row_count"] = len(quarter["v_audit"]) if sealed else None
@@ -360,7 +363,7 @@ def export_logs(db, out, cfg):
     rows["fwd_resume_audit_log"] = [
         json.loads(r[0]) for r in db.execute("SELECT body FROM resumes ORDER BY id")
     ]
-    for key, cols in FILES.items():
+    for key, cols in files.items():
         buf = io.StringIO(newline="")
         writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore", lineterminator="\n")
         writer.writeheader()

@@ -32,6 +32,7 @@ def enabled(project):
         board_accounts(project)
         or _shared_enabled(project)
         or (project / "config/plan-e-v2.json").is_file()
+        or (project / "config/plan-e-v3.json").is_file()
         or (project / "config/plan-e-v1.json").is_file()
     )
 
@@ -104,6 +105,10 @@ def capture_codes(project, day):
         from .plan_e_forward import watch_codes as plan_e_codes
 
         urgent.extend(plan_e_codes(project, day))
+    if (project / "config/plan-e-v3.json").is_file():
+        from .plan_e_v3.forward import watch_codes as margin_codes
+
+        urgent.extend(margin_codes(project, day))
     return list(dict.fromkeys([*urgent, *candidates]))
 
 

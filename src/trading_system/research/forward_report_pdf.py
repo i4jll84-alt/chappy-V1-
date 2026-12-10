@@ -40,14 +40,15 @@ PLAN_ORDER = ("A", "B", "C", "A9", "A10")
 def plan_order(packet):
     ids = tuple(packet.get("active_plan_ids", PLAN_ORDER))
     base = ids
-    if (
-        ids
-        and ids[-1] == "E"
-        and packet.get("plans", {}).get("E", {}).get("adapter") == "plan_e_v2"
-    ):
-        base = ids[:-1]
-        if not base:
-            return ids
+    for key, adapter in (("E_v3", "plan_e_v3"), ("E", "plan_e_v2")):
+        if (
+            base
+            and base[-1] == key
+            and packet.get("plans", {}).get(key, {}).get("adapter") == adapter
+        ):
+            base = base[:-1]
+    if ids and not base:
+        return ids
     base = base[:-1] if base and base[-1] == "D" else base
     base = base[:-1] if base and base[-1] == "C_SHARED" else base
     if base not in (
@@ -560,7 +561,18 @@ def overview(packet: dict, period: str) -> list:
     story += [compact_table(rows, [150, 160, 175, 185, CONTENT_WIDTH - 670]), Spacer(1, 6)]
     for key in plan_order(packet):
         account = packet.get("plans", {}).get(key, {})
-        if account.get("margin_account"):
+        if account.get("adapter") == "plan_e_v3":
+            story += [
+                p(
+                    f"{account.get('display_name', key)} NAV {money(account.get('nav'))}円 / "
+                    f"cash {money(account.get('cash'))}円 / "
+                    f"信用建玉 {money(account.get('margin_notional'))}円 / "
+                    f"未払金利 {money(account.get('total_accrued_interest'))}円。"
+                    "Vは現物、Dは信用買い。",
+                    "small",
+                )
+            ]
+        elif account.get("margin_account"):
             story += [
                 p(
                     f"{account.get('display_name', key)} 信用NAV {money(account.get('nav'))}円"
@@ -881,7 +893,19 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         ),
         Spacer(1, 8),
     ]
-    if plan.get("margin_account"):
+    if plan.get("adapter") == "plan_e_v3":
+        story.append(
+            p(
+                f"信用買いあり。NAV {money(plan.get('nav'))}円、cash {money(plan.get('cash'))}円、"
+                f"信用建玉 {money(plan.get('margin_notional'))}円、"
+                f"未払金利 {money(plan.get('total_accrued_interest'))}円。"
+                "NAV＝cash＋V現物時価＋D信用評価損益－D未払金利。"
+                "D元本はcashから控除せず、D売買費用・金利は決済時にcash控除。"
+                "確定曲線は初期資金＋決済済み純損益。",
+                "small",
+            )
+        )
+    elif plan.get("margin_account"):
         paid = money(plan.get("interest_jpy"))
         story.append(
             p(
@@ -891,7 +915,7 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
                 "small",
             )
         )
-    if plan.get("adapter") == "plan_e_v2" and (mon := plan.get("paper_monitor")):
+    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3"} and (mon := plan.get("paper_monitor")):
 
         def measured(key, unit):
             val = mon.get(key)
@@ -902,7 +926,8 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         hold_text = f"{holds}件" if holds is not None else "未観測"
         story.append(
             p(
-                f"現物純資産 {money(plan.get('nav'))}円　口座DD {measured('drawdown_pct', '%')}　"
+                f"{'現物純資産' if plan.get('adapter') == 'plan_e_v2' else '純資産'} "
+                f"{money(plan.get('nav'))}円　口座DD {measured('drawdown_pct', '%')}　"
                 f"日証金08:15 {jsf}　板保留 {hold_text}\n"
                 f"日足理論との差 {measured('theory_slip_bp', 'bp')}　"
                 f"手数料込み実測片道コスト {measured('total_cost_bp', 'bp')}",
@@ -932,7 +957,9 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         *holding_table(holdings),
         Spacer(1, 3),
         p(
-            "共通Cの保有含み損益は買付費用を再控除しません。買付費用はcash控除済み。"
+            "V現物の評価損益は買付費用込み。D信用の評価損益は未払金利控除済み、売買費用は決済時に一度だけ控除。将来の売却費用は未控除。"
+            if plan.get("adapter") == "plan_e_v3"
+            else "共通Cの保有含み損益は買付費用を再控除しません。買付費用はcash控除済み。"
             "信用金利は決済時計上のため未払金利・将来の売却費用は未控除。"
             if plan.get("margin_account")
             else "評価損益は買付費用を含み、将来の売却費用は含みません。現在終"
@@ -992,13 +1019,26 @@ def methodology_story(packet: dict) -> list:
             "績ではありません。",
         ),
     ]
-    if any(p.get("margin_account") for p in packet.get("plans", {}).values()):
+    if any(
+        p.get("margin_account") and p.get("adapter") != "plan_e_v3"
+        for p in packet.get("plans", {}).values()
+    ):
         entries.append(
             (
                 "共通Cの信用口座",
                 "NAVはcash＋保有の含み損益。買付元本は信用建玉として扱いcashから控除しません。"
                 "買付費用はcashから一度だけ控除し、金利は決済時計上。確定曲線は他口座と同じく初期資金＋決済済み純損益で、"
                 "保有分の買付費用・未決済損益を含む信用NAVとは別です。D/Bで同じ銘柄を持つ場合も別建玉で表示。",
+            )
+        )
+    if any(p.get("adapter") == "plan_e_v3" for p in packet.get("plans", {}).values()):
+        entries.append(
+            (
+                "プランE（信用買いあり）",
+                "Vは現物、Dは制度信用買い。V評価損益は買付費用込み。D評価損益は未払金利を控除済みで、"
+                "売買費用・金利はD決済時にcashから一度だけ控除。"
+                "NAVはcash＋V現物時価＋D信用評価損益－D未払金利。"
+                "確定曲線は未決済損益を含みません。",
             )
         )
     rows = [[p(title, "head"), p(text)] for title, text in entries]
