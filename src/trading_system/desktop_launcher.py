@@ -20,7 +20,7 @@ RESEARCH = {"rakuten": "panel"}
 CAPTURES = (*BROKERS, *RESEARCH.values())
 NAMES = {
     "rakuten": "楽天 接続確認",
-    "panel": "楽天・研究取得／プランB板",
+    "panel": "楽天・研究取得／プランE板",
 }
 ROOTS = {
     "rakuten": "rss-continuous",
@@ -376,7 +376,7 @@ class Launcher:
         ttk.Label(frame, text="個別株データ取得", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
             frame,
-            text="「プログラム開始」で楽天の研究データとプランBの板を取得します。",
+            text="「プログラム開始」で楽天の研究データとプランEの板を取得します。",
         ).pack(anchor="w", pady=(4, 8))
         preparation = ttk.Frame(frame)
         preparation.pack(fill="x", pady=8)
@@ -487,6 +487,7 @@ class Launcher:
                         )
                         + "（予定・口座監査を参照）"
                         if "a0_5" in report
+                        and not (self.project / "config/plan-e-v2.json").is_file()
                         else ""
                     )
                 )

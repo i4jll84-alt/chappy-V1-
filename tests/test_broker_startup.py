@@ -215,10 +215,10 @@ def test_retired_vendor_cannot_be_opened(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "state,samples,expected",
     [
-        ("unavailable", 0, "プランB板の取得を確認できません"),
-        ("invalid_snapshot", 0, "プランB板の取得を確認できません"),
-        ("read", 0, "プランB板の保存不足"),
-        ("read", 5, "プランB板の原本保存 5/5銘柄"),
+        ("unavailable", 0, "楽天RSS板の取得を確認できません"),
+        ("invalid_snapshot", 0, "楽天RSS板の取得を確認できません"),
+        ("read", 0, "楽天RSS板の保存不足"),
+        ("read", 5, "楽天RSS板の原本保存 5/5銘柄"),
     ],
 )
 def test_board_state_is_visible_when_research_charts_are_healthy(state, samples, expected):

@@ -396,7 +396,8 @@ def include_plan_e(root, report):
     from trading_system.research.plan_e_v2 import active
 
     if active.present(root.parent.parent):
-        report.setdefault("plans", {})["E"] = active.status(root.parent.parent)
+        report["plans"] = {"E": active.status(root.parent.parent)}
+        report["checked_at"] = report["plans"]["E"].get("checked_at")
         report["status"] = summary_status(report["plans"])
         return
     if not (root.parent.parent / "config/plan-e-v1.json").is_file():

@@ -204,8 +204,110 @@ def saved_evening_work(project, now, recovery):
     return f"{target} の記録　　日足 {daily_text}　　引け処理 {evening_text}"
 
 
+def plan_e_morning(root, day):
+    """Read this session's E receipt; never borrow an old multi-account report."""
+    from trading_system.research.plan_e_v2 import store
+
+    path = store.roots(root.parent.parent)[0] / "sessions" / day / "decision.json"
+    doc, issue = read_report(path)
+    if issue:
+        if issue == "記録待ち":
+            # Only the seed day may advertise the explicitly recorded first
+            # session. Do not infer a weekday/calendar date in the UI.
+            from trading_system.research.plan_e_v2 import active
+
+            try:
+                cfg = store.config(root.parent.parent)
+                current = active.status(root.parent.parent)
+                first = current.get("next_entry")
+                checked = receipt_time(current, "checked_at")
+                if (
+                    day == cfg["seed_date"]
+                    and current.get("last_mark") == day
+                    and current.get("status") == "waiting_first_gate"
+                    and checked is not None
+                    and checked.date().isoformat() == day
+                    and checked <= datetime.now(JST)
+                    and date.fromisoformat(first).isoformat() > day
+                ):
+                    note = "初期残高日。日証金・候補の初回観測待ち"
+                    return dict(
+                        source="plan_e_seed",
+                        state="waiting_first_gate",
+                        target=first,
+                        seed_date=day,
+                        label="初回判定待ち",
+                        plans={
+                            "E": dict(
+                                display_name="プランE",
+                                label=note,
+                                source_note=note,
+                                state="waiting_first_gate",
+                            )
+                        },
+                    ), None
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        return {}, "プランEの当日08:15判定は未観測" if issue == "記録待ち" else issue
+    stamp = receipt_time(doc, "recorded_at")
+    if (
+        doc.get("target") != day
+        or doc.get("config_hash") != store.CONFIG_HASH
+        or stamp is None
+        or stamp.date().isoformat() != day
+        or stamp > datetime.now(JST)
+        or not isinstance(doc.get("gate"), dict)
+    ):
+        return {}, "プランEの対象日・設定・判定時刻を確認してください"
+    gate = doc["gate"]
+    ready = gate.get("jsf_ready_at_0815")
+    timely = doc.get("prospective") is True and stamp.time() < time(9)
+    jsf = "確認済み" if ready is True else "不足・D新規見送り" if ready is False else "未観測"
+    counts = {}
+    for strategy in ("d", "v"):
+        observed = timely and doc.get(strategy + "_ready") is True
+        if strategy == "d":
+            observed = observed and ready is True
+        rows = doc.get(strategy + "_orders")
+        counts[strategy] = len(rows) if observed and isinstance(rows, list) else None
+    candidates = "　".join(
+        f"{k.upper()}候補 {v if v is not None else '未観測'}" for k, v in counts.items()
+    )
+    note = f"08:15 日証金 {jsf}　{candidates}"
+    if doc.get("halt_at_decision"):
+        note += "　DD停止・新規買付なし"
+    errors = doc.get("errors", [])
+    if errors:
+        note += "　入力・判定の要確認あり"
+    label = "寄付前に当日の判定を記録" if timely else "寄付前判定が未成立・新規買付なし"
+    return dict(
+        target=day,
+        signal_date=doc.get("signal"),
+        state="recorded",
+        label=label,
+        source="plan_e_v2",
+        decision_at=doc["recorded_at"],
+        started_at=doc.get("cutoff"),
+        plans={
+            "E": dict(
+                display_name="プランE",
+                state="recorded",
+                label=note,
+                decision_at=doc["recorded_at"],
+                source_note=note,
+                jsf_ready_at_0815=ready,
+                candidate_count=sum(counts.values())
+                if all(v is not None for v in counts.values())
+                else None,
+            )
+        },
+    ), None
+
+
 def morning_check(root, day):
     """Use the trade date itself as evidence; yesterday's success cannot cover today."""
+    if (root.parent.parent / "config/plan-e-v2.json").is_file():
+        return plan_e_morning(root, day)
     report, issue = read_report(root / "morning-check" / (day + ".json"))
     if issue == "記録待ち":
         latest, latest_issue = read_report(root / "morning-check/latest.json")
@@ -235,6 +337,16 @@ def morning_text(value):
 def morning_evidence(report, day, issue, expired=False):
     if issue:
         return f"対象寄付日 {day}　　{issue}"
+    if report.get("source") == "plan_e_seed":
+        return (
+            f"プランE　初回判定待ち・{report['target']} 08:15 JST\n"
+            f"初期残高日 {report['seed_date']}　保存された初回対象寄付日を表示"
+        )
+    if report.get("source") == "plan_e_v2":
+        return (
+            f"プランE　対象寄付日 {day}　選定日 {report.get('signal_date') or '—'}\n"
+            f"判定記録 {clock_label(report.get('decision_at'))}　{report.get('label', '')}"
+        )
     title = morning_text(report.get("label")) or "判定状態を確認してください"
     if expired and report.get("state") == "pending":
         title = "期限経過・寄付前に全口座の確定を確認できません"
@@ -333,7 +445,8 @@ class PlanDashboard:
         self.notebook = notebook
 
         status_tab = ttk.Frame(notebook)
-        notebook.add(status_tab, text="各プランの稼働状況")
+        self.e_only = (project / "config/plan-e-v2.json").is_file()
+        notebook.add(status_tab, text="プランEの稼働状況" if self.e_only else "各プランの稼働状況")
         canvas = tk.Canvas(status_tab, highlightthickness=0)
         scrollbar = ttk.Scrollbar(status_tab, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -353,7 +466,11 @@ class PlanDashboard:
         self.saved_label = tk.StringVar(master=tab)
         ttk.Label(tab, textvariable=self.saved_label).pack(anchor="w", pady=(0, 5))
 
-        morning_box = ttk.LabelFrame(tab, text="朝の起動だけで寄付に間に合ったか", padding=(9, 4))
+        morning_box = ttk.LabelFrame(
+            tab,
+            text="プランEの08:15判定根拠" if self.e_only else "朝の起動だけで寄付に間に合ったか",
+            padding=(9, 4),
+        )
         morning_box.pack(fill="x", pady=(0, 7))
         self.morning_label = tk.StringVar(master=tab)
         ttk.Label(
@@ -716,8 +833,10 @@ class PlanDashboard:
             self.child = None
         running = self.busy()
         summary, summary_issue = read_report(self.root / "summary.json")
-        if isinstance(summary.get("plans"), dict):
+        if self.e_only or isinstance(summary.get("plans"), dict):
             include_plan_e(self.root, summary)
+            if self.e_only:
+                summary_issue = None
         rec, rec_issue = read_report(self.root / "recovery/latest.json")
         now = datetime.now(JST)
         day = now.date().isoformat()
@@ -809,6 +928,18 @@ class PlanDashboard:
         ):
             self.steps = {}
             self.recovery_label.set("復旧記録の形式を確認してください。")
+        if self.e_only:
+            self.steps = {
+                key: step
+                for key, step in self.steps.items()
+                if not key.startswith("native_") and key not in {"a_preopen", "legacy_close"}
+            }
+            if "plans" in self.steps:
+                self.steps["plans"] = dict(
+                    date=e_plan.get("last_mark"),
+                    status=e_plan.get("status", "pending"),
+                    reason="プランEの処理状態は上の口座欄と朝の判定根拠を参照",
+                )
         for key in self.recovery.get_children():
             if key not in self.steps:
                 self.recovery.delete(key)
@@ -818,7 +949,7 @@ class PlanDashboard:
             if stage == "running" and not running:
                 state_label = "前回中断"
             fields = (
-                STEP_LABELS.get(key, key),
+                "プランE更新" if self.e_only and key == "plans" else STEP_LABELS.get(key, key),
                 step.get("date") or "—",
                 state_label,
                 step_result(step),
@@ -888,7 +1019,8 @@ class PlanDashboard:
             summary += "\n通常 D40%／V60%　逆風時 D20%／V30%　楽天RSS受信板・現物"
             if dd is not None and invested is not None:
                 summary += f"\nDD {dd:.2f}%　投資比率 {invested:.2f}%　最終評価 {line[4]}"
-            jsf = plan.get("jsf_ready_at_0815")
+            # Current morning proof is independent of an older saved batch summary.
+            jsf = evidence.get("jsf_ready_at_0815") if isinstance(evidence, dict) else None
             summary += (
                 "\n08:15 日証金　"
                 + {True: "確認済み", False: "不足・D新規見送り", None: "未観測"}[jsf]

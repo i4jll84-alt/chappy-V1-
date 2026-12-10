@@ -184,11 +184,15 @@ def positions(project, key, plan):
 
 def holdings_snapshot(project, plans, now):
     rows, statuses = [], []
-    expected = (
-        plans
-        if any(p.get("display_name") for p in plans.values())
-        else dict.fromkeys(("A", "B", *plans))
-    )
+    if (project / "config/plan-e-v2.json").is_file():
+        plans = {"E": plans.get("E", {"display_name": "プランE"})}
+        expected = plans
+    else:
+        expected = (
+            plans
+            if any(p.get("display_name") for p in plans.values())
+            else dict.fromkeys(("A", "B", *plans))
+        )
     for key in ordered_accounts(expected):
         if key not in plans:
             statuses.append(f"{key}：口座記録待ち")

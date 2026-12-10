@@ -238,21 +238,22 @@ class Books:
         self.reader = HoldingsReader(project)
 
     def load(self, now):
-        registry = json.loads((self.project / "config/forward-plans.json").read_bytes())
-        self.labels = {
-            p["id"]: p.get("display_name", p["id"])
-            for p in registry["plans"]
-            if p["stage"] == "active"
-        }
-        summary = json.loads((self.project / "data/plan-forward/summary.json").read_bytes())
         from trading_system.research.plan_e_v2 import active
 
         if active.present(self.project):
             current = active.status(self.project)
-            self.labels["E"] = current["display_name"]
-            summary["plans"]["E"] = current
+            self.labels = {"E": current["display_name"]}
+            plans = {"E": current}
+        else:
+            registry = json.loads((self.project / "config/forward-plans.json").read_bytes())
+            self.labels = {
+                p["id"]: p.get("display_name", p["id"])
+                for p in registry["plans"]
+                if p["stage"] == "active"
+            }
+            summary = json.loads((self.project / "data/plan-forward/summary.json").read_bytes())
+            plans = {key: summary["plans"][key] for key in self.labels if key in summary["plans"]}
         keys = list(self.labels)
-        plans = {key: summary["plans"][key] for key in keys if key in summary["plans"]}
         holdings = self.reader.read(plans, now)
         states = {}
         for key in keys:

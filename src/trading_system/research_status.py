@@ -11,16 +11,16 @@ def board_status(data):
     targets = data.get("rakuten_board_targets", 0)
     samples = data.get("rakuten_board_samples", 0)
     if state in {"unavailable", "invalid_snapshot"}:
-        return "プランB板の取得を確認できません。楽天RSSの接続・板用Excelを確認してください。", True
+        return "楽天RSS板の取得を確認できません。楽天RSSの接続・板用Excelを確認してください。", True
     if targets > 0:
         if state != "read" or samples != targets:
             return (
-                f"プランB板の保存不足（今回 {samples}/{targets}銘柄）。"
+                f"楽天RSS板の保存不足（今回 {samples}/{targets}銘柄）。"
                 "板用Excelを確認してください。",
                 True,
             )
         return (
-            f"プランB板の原本保存 {samples}/{targets}銘柄（気配の鮮度・約定条件は別途判定）。",
+            f"楽天RSS板の原本保存 {samples}/{targets}銘柄（気配の鮮度・約定条件は別途判定）。",
             False,
         )
     return "", False
