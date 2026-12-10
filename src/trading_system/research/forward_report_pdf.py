@@ -39,7 +39,17 @@ PLAN_ORDER = ("A", "B", "C", "A9", "A10")
 
 def plan_order(packet):
     ids = tuple(packet.get("active_plan_ids", PLAN_ORDER))
-    base = ids[:-1] if ids and ids[-1] == "C_SHARED" else ids
+    base = ids
+    if (
+        ids
+        and ids[-1] == "E"
+        and packet.get("plans", {}).get("E", {}).get("adapter") == "plan_e_v2"
+    ):
+        base = ids[:-1]
+        if not base:
+            return ids
+    base = base[:-1] if base and base[-1] == "D" else base
+    base = base[:-1] if base and base[-1] == "C_SHARED" else base
     if base not in (
         PLAN_ORDER,
         ("A", "B", "A9", "A10"),
@@ -881,6 +891,24 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
                 "small",
             )
         )
+    if plan.get("adapter") == "plan_e_v2" and (mon := plan.get("paper_monitor")):
+
+        def measured(key, unit):
+            val = mon.get(key)
+            return "未観測" if val is None else f"{val:.2f}{unit}"
+
+        jsf = {True: "確認済", False: "D新規見送り", None: "未観測"}[mon.get("jsf_ready")]
+        holds = mon.get("board_hold_count")
+        hold_text = f"{holds}件" if holds is not None else "未観測"
+        story.append(
+            p(
+                f"現物純資産 {money(plan.get('nav'))}円　口座DD {measured('drawdown_pct', '%')}　"
+                f"日証金08:15 {jsf}　板保留 {hold_text}\n"
+                f"日足理論との差 {measured('theory_slip_bp', 'bp')}　"
+                f"手数料込み実測片道コスト {measured('total_cost_bp', 'bp')}",
+                "small",
+            )
+        )
     if plan.get("board_source_note"):
         story.append(p(plan["board_source_note"], "small"))
     story += metric_panel(plan, period)
@@ -1070,7 +1098,8 @@ def render_packet(packet: dict, output: Path) -> dict:
     if missing:
         raise ValueError("対象プランの入力が不足しています: " + ", ".join(missing))
     output.mkdir(parents=True, exist_ok=True)
-    reports = {period: render_report(packet, period, output) for period in PERIOD_LABELS}
+    periods = packet.get("report_periods", PERIOD_LABELS)
+    reports = {period: render_report(packet, period, output) for period in periods}
     return {"asof": packet["asof"], "reports": reports}
 
 

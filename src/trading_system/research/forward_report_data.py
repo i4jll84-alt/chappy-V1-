@@ -1075,6 +1075,8 @@ def build_report_packet(project, asof, *, now=None):
                     reader.project / "data/plan-forward/accounts/C/sessions" / asof / "close.json"
                 )
                 state["_native_hash"] = close["native_sha256"]
+            if plan.get("adapter") == "plan_e_v2":
+                row["paper_monitor"] = state["paper_monitor"]
             holdings = _holdings(state, plan, prices, master, asof)
             for trade in closed:
                 trade["name"] = (

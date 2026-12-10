@@ -6,7 +6,7 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
 
-from . import store
+from . import monitor, store
 
 
 def _api():
@@ -219,6 +219,24 @@ def account(reader, plan, asof, required):
                 r.same(latest[field], state[field], "E current state and confirmed closes disagree")
             if latest["positions"] != state["positions"]:
                 raise r.ReportInputError("E latest holdings and confirmed close disagree")
+    # The seed has a verified balance but no trading-session observations.
+    session_costs = {}
+    quality_count = jsf = None
+    dd = 0.0 if asof == cfg["seed_date"] else None
+    if rows:
+        day_orders = [monitor._order(asof, o, True, cfg) for o in close["orders"]]
+        session_costs = monitor._cost(day_orders, False)
+        quality = monitor._quality(None, True, day_orders)
+        quality_count = sum(n for key, n in quality.items() if key.endswith("_hold_count"))
+        jsf = decision.get("gate", {}).get("jsf_ready_at_0815")
+        dd = close["audit"].get("drawdown_pct")
+    state["paper_monitor"] = dict(
+        drawdown_pct=dd,
+        jsf_ready=jsf,
+        board_hold_count=quality_count,
+        theory_slip_bp=session_costs.get("theory_slip_bp"),
+        total_cost_bp=session_costs.get("total_cost_bp"),
+    )
     state["realized"] = sum(t["net"] for t in trades)
     state["unrealized"] = sum(
         (p["mark"] - p["entry_price"]) * p["shares"] - p["entry_fee"] for p in state["positions"]
@@ -271,7 +289,7 @@ def planned(reader, plan, state, next_day, master):
     with closing(_connection(reader)) as db:
         row = db.execute("SELECT body FROM decisions WHERE day=?", (next_day,)).fetchone()
     if not row:
-        raise r.ReportInputError("E next morning decision not observed yet")
+        raise r.ReportInputError("翌立会日08:15の買付判定は未記録です。")
     decision = json.loads(row[0])
     _decision(decision, next_day, reader.now)
     if decision["signal"] != state["last_mark"]:

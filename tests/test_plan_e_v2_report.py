@@ -276,3 +276,24 @@ def test_next_decision_rejects_future_receipt(tmp_path):
     db.close()
     with pytest.raises(report.ReportInputError, match="unavailable"):
         e.planned(report._Reader(tmp_path, NOW), plan, dict(last_mark=END), next_day, {})
+
+
+def test_daily_pdf_accepts_e_only_registry(monkeypatch, tmp_path):
+    from trading_system.research import forward_reports
+
+    db, _, _ = setup(tmp_path)
+    db.close()
+    monkeypatch.setattr(report, "_calendar", lambda *a: ([SEED, DAY], DAY))
+    monkeypatch.setattr(report, "_topix", lambda *a: {SEED: 100})
+    monkeypatch.setattr(report, "dated_inputs", lambda *a: ({}, {}, []))
+    packet = report.build_report_packet(tmp_path, SEED, now=NOW)
+    assert packet["plans"]["E"]["paper_monitor"]["theory_slip_bp"] is None
+    packet["report_periods"] = ["day"]
+    src = tmp_path / "packet.json"
+    src.write_text(json.dumps(packet, ensure_ascii=False), "utf-8")
+    output = tmp_path / "pdf"
+    got = forward_reports.render(src, output, {})
+    assert set(got["reports"]) == {"day"}
+    pdf = forward_reports.PdfReader(got["reports"]["day"]["path"])
+    pages = [page.extract_text() for page in pdf.pages]
+    assert any("現物純資産" in page and "口座DD" in page for page in pages)
