@@ -38,6 +38,7 @@ def test_immutable_broker_evidence(tmp_path, monkeypatch):
         def raise_for_status(self):
             return self
 
+    monkeypatch.setattr(restrictions, "calendar_days", lambda *a, **kw: ({PREV: "1", DAY: "1"}, []))
     (tmp_path / "config").mkdir()
     (tmp_path / "config/plan-e-v3.json").touch()
     monkeypatch.setattr(restrictions.httpx, "get", lambda *a, **kw: Page())
@@ -49,6 +50,17 @@ def test_immutable_broker_evidence(tmp_path, monkeypatch):
     published, excluded, receipt = restrictions.read(tmp_path, DAY, CUTOFF)
     assert published == PREV
     assert set(excluded) == {"20010", "30010"}
+    Page.content = bulletin().replace("新規売停止".encode("euc_jp"), "新規買停止".encode("euc_jp"))
+    assert restrictions.capture_if_due(tmp_path, DAY, lambda: CUTOFF.replace(minute=12)) == "saved"
+    _, revised, receipt = restrictions.read(tmp_path, DAY, CUTOFF)
+    assert "10010" in revised
+    assert len(list(restrictions.folder(tmp_path, DAY).glob("*.html"))) == 2
+    Page.content = bulletin().replace(b"10", b"09", 1)
+    assert (
+        restrictions.capture_if_due(tmp_path, DAY, lambda: CUTOFF.replace(minute=14))
+        == "unavailable"
+    )
+    assert restrictions.read(tmp_path, DAY, CUTOFF)[2] == receipt
     assert restrictions.capture_if_due(tmp_path, DAY, lambda: CUTOFF) is None
     folder = restrictions.folder(tmp_path, DAY)
     receipt["received_at"] = CUTOFF.isoformat()

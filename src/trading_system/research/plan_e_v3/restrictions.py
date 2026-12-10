@@ -139,23 +139,29 @@ def capture_if_due(project, day, clock):
         return None
     directory = folder(project, day)
     receipt = directory / "receipt.json"
-    if receipt.is_file():
-        try:
-            published, _, _ = read(project, day, cutoff)
-            flags, _ = calendar_days(
-                project / "data/jquants", date.fromisoformat(day), clock(), future_days=0
-            )
-            prior = max(d for d, f in flags.items() if d < day and f in ("1", "2"))
-            if prior <= published <= day:
-                return "saved"
-        except (ValueError, OSError, KeyError, sqlite3.Error):
-            pass
     try:
+        flags, _ = calendar_days(
+            project / "data/jquants", date.fromisoformat(day), clock(), future_days=0
+        )
+        prior = max(d for d, f in flags.items() if d < day and f in ("1", "2"))
+        if receipt.is_file():
+            try:
+                published, _, previous = read(project, day, cutoff)
+                received = datetime.fromisoformat(previous["received_at"])
+                same_slot = received.replace(second=0, microsecond=0) == clock().replace(
+                    second=0, microsecond=0
+                )
+                if prior <= published <= day and same_slot:
+                    return "saved"
+            except (ValueError, OSError, KeyError):
+                pass
         raw = httpx.get(URL, timeout=5.0).raise_for_status().content
         arrived = clock()
         if arrived.date().isoformat() != day or arrived >= cutoff:
             return "late"
         published, _, count = parse(raw, day)
+        if not prior <= published <= day:
+            raise ValueError("broker_restriction_publication_stale:" + published)
         signature = hashlib.sha256(raw).hexdigest()
         directory.mkdir(parents=True, exist_ok=True)
         atomic_write(directory / (signature + ".html"), raw)
@@ -167,9 +173,12 @@ def capture_if_due(project, day, clock):
             rows=count,
             sha256=signature,
         )
-        atomic_write(receipt, json.dumps(meta).encode())
+        encoded = json.dumps(meta).encode()
+        version = arrived.strftime("%H%M%S%f") + ".json"
+        atomic_write(directory / version, encoded)
+        atomic_write(receipt, encoded)
         return "saved"
-    except (httpx.HTTPError, ValueError, OSError) as exc:
+    except (httpx.HTTPError, ValueError, OSError, sqlite3.Error) as exc:
         directory.mkdir(parents=True, exist_ok=True)
         atomic_write(
             directory / "last_error.json",
