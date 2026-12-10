@@ -323,9 +323,9 @@ def _scheduled(project, clock=lambda: datetime.now(policy.JST)):
     keys = [
         key for key in active(project, dates[-1]) if not decision_path(project, key, day).is_file()
     ]
-    e_pending = (project / "config/plan-e-v1.json").is_file() and not (
-        project / "data/plan-forward/accounts/E/sessions" / day / "decision.json"
-    ).is_file()
+    from trading_system.research.plan_e_v2 import active as plan_e
+
+    e_pending = plan_e.pending(project, day)
     if not keys and not e_pending:
         return "frozen"
     cutoff = policy.cutoff_at(project, day)
@@ -376,7 +376,7 @@ def _scheduled(project, clock=lambda: datetime.now(policy.JST)):
 
 
 def scheduled(project, clock=lambda: datetime.now(policy.JST)):
-    from trading_system.research import plan_e_forward
+    from trading_system.research.plan_e_v2 import active as plan_e_forward
 
     try:
         return _scheduled(project, clock)

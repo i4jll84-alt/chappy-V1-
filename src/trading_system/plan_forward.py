@@ -22,6 +22,10 @@ from trading_system.storage.store import atomic_write, canonical
 JST = ZoneInfo("Asia/Tokyo")
 RESEARCH_PACKAGE = "trading_system.research."
 STATUS_LABELS = {
+    "operator_stop": "運用者停止中",
+    "waiting_first_gate": "初回08:15判定待ち",
+    "waiting_0815": "08:15判定待ち",
+    "calendar_unconfirmed": "立会日未確認",
     "waiting_signal": "引けの選定待ち",
     "waiting_calendar": "取引カレンダー待ち",
     "waiting_inputs": "株価・日証金データ待ち",
@@ -120,6 +124,14 @@ def brief_status(report):
     fields = (
         "version",
         "display_name",
+        "checked_at",
+        "first_unresolved",
+        "gate_errors",
+        "risk_state",
+        "halt_active",
+        "drawdown_pct",
+        "invested_pct",
+        "jsf_ready_at_0815",
         "status",
         "processing_status",
         "last_mark",
@@ -227,7 +239,14 @@ def summary_status(plans):
         r.get("morning_recovery", {}).get("state") == "error" for r in plans.values()
     ):
         return "error"
+    if any(
+        row.get("halt_active") or row.get("risk_state") == "YELLOW_INSPECT"
+        for row in plans.values()
+    ):
+        return "attention"
     if statuses & {
+        "calendar_unconfirmed",
+        "operator_stop",
         "blocked",
         "needs_review",
         "stopped",
@@ -372,6 +391,33 @@ def run_due(project, *, now=None, recovery_signal=None, account_ids=None):
         raise
 
 
+def include_plan_e(root, report):
+    """Read the independently journaled Plan E status for V1's paper-account views."""
+    from trading_system.research.plan_e_v2 import active
+
+    if active.present(root.parent.parent):
+        report.setdefault("plans", {})["E"] = active.status(root.parent.parent)
+        report["status"] = summary_status(report["plans"])
+        return
+    if not (root.parent.parent / "config/plan-e-v1.json").is_file():
+        return
+    book = root / "accounts/E"
+    batch, state = book / "batch-status.json", book / "state.json"
+    try:
+        observed, snapshot = read(batch), read(state)
+    except (OSError, ValueError):
+        return
+    report["plans"]["E"] = dict(
+        observed,
+        display_name="E（D改50%＋V3 50%）",
+        capital=5000000,
+        nav=snapshot["nav"],
+        cash=snapshot["cash"],
+        positions=snapshot["positions"],
+    )
+    report["status"] = summary_status(report["plans"])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group(required=True)
@@ -387,18 +433,35 @@ def main(argv=None):
     elif opts.evening_check:
         from trading_system.plan_evening import run_evening
 
-        result = run_evening(opts.project)
+        try:
+            result = run_evening(opts.project)
+        finally:
+            from trading_system.research.plan_e_v2 import active
+
+            if active.present(opts.project):
+                active.scheduled(opts.project)
     elif opts.catch_up:
         from trading_system.plan_startup import run_startup
 
-        result = run_startup(opts.project)
+        try:
+            result = run_startup(opts.project)
+        finally:
+            from trading_system.research.plan_e_v2 import active
+
+            if active.present(opts.project):
+                active.scheduled(opts.project)
     elif opts.due:
+        from trading_system.research.plan_e_v2 import active as plan_e_forward
+
         result = run_due(opts.project)
+        plan_e_forward.scheduled(opts.project)
     elif opts.list:
         result = {"plans": catalog(opts.project)}
     else:
         path = opts.project / "data/plan-forward/summary.json"
         result = read(path) if path.exists() else {"status": "not_started", "plans": {}}
+    if opts.status or opts.status_brief or opts.due:
+        include_plan_e(opts.project / "data/plan-forward", result)
     if opts.status_brief:
         print(json.dumps(brief_status(result), ensure_ascii=False, separators=(",", ":")))
     else:

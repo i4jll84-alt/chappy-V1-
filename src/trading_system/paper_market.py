@@ -181,9 +181,13 @@ def entry_status(row, now):
 
 def session_fills(project, plan, day, now):
     """Read only the committed close corresponding to the account's displayed mark."""
+    from trading_system.research.plan_e_v2 import active
+
     try:
         if date.fromisoformat(day) > now.date():
             return None
+        if plan == "E" and active.present(project):
+            return active.fills(project, day, now)
         path = project / "data/plan-forward/accounts" / plan / "sessions" / day / "close.json"
         close = json.loads(path.read_bytes())
         stamp = datetime.fromisoformat(close["recorded_at"])
@@ -224,7 +228,7 @@ def session_fills(project, plan, day, now):
                 return None
             fills.append((code[:4], side, qty, price))
         return fills
-    except (KeyError, ValueError, TypeError, OSError):
+    except (KeyError, ValueError, TypeError, OSError, sqlite3.Error):
         return None
 
 
@@ -240,8 +244,14 @@ class Books:
             for p in registry["plans"]
             if p["stage"] == "active"
         }
-        keys = list(self.labels)
         summary = json.loads((self.project / "data/plan-forward/summary.json").read_bytes())
+        from trading_system.research.plan_e_v2 import active
+
+        if active.present(self.project):
+            current = active.status(self.project)
+            self.labels["E"] = current["display_name"]
+            summary["plans"]["E"] = current
+        keys = list(self.labels)
         plans = {key: summary["plans"][key] for key in keys if key in summary["plans"]}
         holdings = self.reader.read(plans, now)
         states = {}

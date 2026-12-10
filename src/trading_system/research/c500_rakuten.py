@@ -31,6 +31,7 @@ def enabled(project):
     return bool(
         board_accounts(project)
         or _shared_enabled(project)
+        or (project / "config/plan-e-v2.json").is_file()
         or (project / "config/plan-e-v1.json").is_file()
     )
 
@@ -95,7 +96,11 @@ def capture_codes(project, day):
         if any(not isinstance(c, str) or not re.fullmatch(r"[0-9][0-9A-Z]{3}0", c) for c in extra):
             raise ValueError("shared_c_invalid_board_symbol")
         urgent.extend(c[:4] for c in extra)
-    if (project / "config/plan-e-v1.json").is_file():
+    if (project / "config/plan-e-v2.json").is_file():
+        from .plan_e_v2.forward import watch_codes as current_codes
+
+        urgent.extend(current_codes(project, day))
+    elif (project / "config/plan-e-v1.json").is_file():
         from .plan_e_forward import watch_codes as plan_e_codes
 
         urgent.extend(plan_e_codes(project, day))
@@ -214,6 +219,8 @@ def _normalize(fields, symbol, day, at):
             if cell(field + "詳細時刻") is not None
             else None,
         )
+    flags = [cell(key) for key in ("特別買気配フラグ", "特別売気配フラグ")]
+    board["_rss_special"] = any(isinstance(value, str) and bool(value.strip()) for value in flags)
     board["_rss_non_special"] = ordinary
     return board
 

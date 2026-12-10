@@ -1,0 +1,316 @@
+"""Read-only Plan E v2 adapter for the existing realized-PnL report packet."""
+
+import json
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
+from datetime import datetime
+
+from . import store
+
+
+def _api():
+    from .. import forward_report_data
+
+    return forward_report_data
+
+
+def selection(reader, asof):
+    path = reader.project / "config/plan-e-v2.json"
+    if not path.is_file():
+        return None
+    raw = reader.read(path)
+    if asof < raw["seed_date"]:
+        return None
+    cfg = store.config(reader.project)
+    return dict(
+        id="E",
+        adapter="plan_e_v2",
+        stage="active",
+        start=cfg["seed_date"],
+        capital=cfg["capital"],
+        version=cfg["version"],
+        name="E（D改40%＋V3 60%・逆風時半減）",
+        execution_model="rakuten_rss_paper",
+    )
+
+
+def _stamp(value, now):
+    r = _api()
+    at = datetime.fromisoformat(value)
+    if at.tzinfo is None or at > now:
+        raise r.ReportInputError("E record unavailable at report time")
+    return at
+
+
+def _connection(reader):
+    path = reader.track(store.roots(reader.project)[0] / "ledger.sqlite")
+    wal = path.with_name(path.name + "-wal")
+    if wal.exists():
+        reader.track(wal)
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+
+
+def _decision(value, day, now):
+    r = _api()
+    recorded = _stamp(value["recorded_at"], now)
+    cutoff = _stamp(value["cutoff"], now)
+    if (
+        value["config_hash"] != store.CONFIG_HASH
+        or value["target"] != day
+        or value["signal"] >= day
+        or cutoff > recorded
+        or cutoff != datetime.fromisoformat(day + "T08:15:00+09:00")
+    ):
+        raise r.ReportInputError("E frozen decision identity or cutoff invalid")
+    buys = value.get("d_orders", []) + value.get("v_orders", [])
+    if buys and (
+        not value["prospective"] or recorded >= datetime.fromisoformat(day + "T09:00:00+09:00")
+    ):
+        raise r.ReportInputError("E purchase decision was not frozen before opening")
+
+
+def account(reader, plan, asof, required):
+    r = _api()
+    cfg = store.config(reader.project)
+    lots, trades, fees = {}, [], []
+    cash = float(cfg["capital"])
+    state = dict(cash=cash, nav=cash, last_mark=cfg["seed_date"], positions=[])
+    with closing(_connection(reader)) as db:
+        db.execute("BEGIN")
+        latest = store.get_state(db)
+        rows = db.execute(
+            "SELECT day,body FROM closes WHERE day<=? ORDER BY day", (asof,)
+        ).fetchall()
+        if [day for day, _ in rows] != list(required):
+            raise r.ReportInputError("E missing or extra confirmed session close")
+        for day, body in rows:
+            close = json.loads(body)
+            at = _stamp(close["recorded_at"], reader.now)
+            if at < datetime.fromisoformat(day + "T16:30:00+09:00"):
+                raise r.ReportInputError("E close predates confirmation cutoff")
+            if (
+                close["config_hash"] != store.CONFIG_HASH
+                or close["audit"]["valuation_status"] != "CONFIRMED"
+            ):
+                raise r.ReportInputError("E unconfirmed close or config mismatch")
+            decision_row = db.execute("SELECT body FROM decisions WHERE day=?", (day,)).fetchone()
+            if not decision_row:
+                raise r.ReportInputError("E confirmed close has no saved decision")
+            decision = json.loads(decision_row[0])
+            _decision(decision, day, reader.now)
+            if decision["signal"] != state["last_mark"]:
+                raise r.ReportInputError("E nonconsecutive account close")
+            # The corporate operations used by execution are explicitly embedded
+            # in the committed close evidence; cost and fees remain unchanged.
+            for proof in close["evidence"]:
+                if proof.get("kind") != "observed_corporate_action":
+                    continue
+                action = proof["action"]
+                if action not in decision.get("corporate_actions", []):
+                    raise r.ReportInputError("E corporate action lacks frozen decision source")
+                if action["type"] not in {"split", "transfer"}:
+                    continue
+                for key in list(lots):
+                    lot = lots[key]
+                    if key[1] == action["code"]:
+                        ratio = r.number(action["ratio"])
+                        if ratio <= 0:
+                            raise r.ReportInputError("E invalid corporate ratio")
+                        lot["shares"] *= ratio
+                        lot["entry_price"] /= ratio
+                        if action["type"] == "transfer":
+                            del lots[key]
+                            new_key = key[0], action["new_code"]
+                            if new_key in lots:
+                                raise r.ReportInputError("E corporate position collision")
+                            lots[new_key] = lot
+            store.validate_orders(day, close["orders"])
+            for order in close["orders"]:
+                qty = r.number(order["filled_qty"])
+                if not qty:
+                    continue
+                if not order["paper_only"]:
+                    raise r.ReportInputError("E report requires paper fills")
+                event, known = (
+                    _stamp(order["event_at"], reader.now),
+                    _stamp(order["known_at"], reader.now),
+                )
+                if event.date().isoformat() != day or not event <= known <= at:
+                    raise r.ReportInputError("E fill receipt time invalid")
+                price, paid = r.number(order["exec_price"]), r.number(order["commission_yen"])
+                if price <= 0:
+                    raise r.ReportInputError("E invalid fill price")
+                r.same(
+                    paid, cfg["fee_fixed"] + qty * price * cfg["fee_rate"], "E fill fee mismatch"
+                )
+                proof = [
+                    p
+                    for p in close["evidence"]
+                    if p.get("kind") == "observed_board_and_estimated_fill"
+                    and all(
+                        p.get(k) == order[k]
+                        for k in ("code", "strategy", "side", "event_at", "known_at")
+                    )
+                    and p.get("estimated_fill_price") == price
+                    and p.get("estimated_fill_qty") == qty
+                ]
+                if len(proof) != 1:
+                    raise r.ReportInputError("E fill board evidence missing or ambiguous")
+                fees.append(dict(date=day, fee=paid))
+                key = order["strategy"], order["code"]
+                if order["side"] == "BUY":
+                    candidates = decision.get("d_orders" if key[0] == "D" else "v_orders", [])
+                    picks = [p for p in candidates if p["code"] == key[1]]
+                    if len(picks) != 1 or price > picks[0]["limit_price"]:
+                        raise r.ReportInputError("E fill lacks frozen buy instruction")
+                    if key in lots:
+                        raise r.ReportInputError("E duplicate entry lot")
+                    lots[key] = dict(shares=qty, entry_price=price, entry_fee=paid, entry_date=day)
+                    cash -= qty * price + paid
+                else:
+                    lot = lots.get(key)
+                    if lot is None or qty > lot["shares"]:
+                        raise r.ReportInputError("E sale has no verified entry basis")
+                    entry_fee = lot["entry_fee"] * qty / lot["shares"]
+                    net = (price - lot["entry_price"]) * qty - entry_fee - paid
+                    trades.append(
+                        dict(
+                            code=key[1][:4],
+                            source_code=key[1],
+                            strategy=key[0],
+                            entry_date=lot["entry_date"],
+                            exit_date=day,
+                            shares=qty,
+                            net=net,
+                            entry_price=lot["entry_price"],
+                            exit_price=price,
+                            fees=entry_fee + paid,
+                        )
+                    )
+                    cash += qty * price - paid
+                    lot["shares"] -= qty
+                    lot["entry_fee"] -= entry_fee
+                    if not lot["shares"]:
+                        del lots[key]
+            new = close["state"]
+            if new["last_mark"] != day:
+                raise r.ReportInputError("E mark date mismatch")
+            held = {(p["strategy"], p["code"]): p for p in new["positions"]}
+            if len(held) != len(new["positions"]) or held.keys() != lots.keys():
+                raise r.ReportInputError("E positions differ from confirmed fills")
+            for key, p in held.items():
+                lot = lots[key]
+                for field in ("shares", "entry_price", "entry_fee"):
+                    r.same(p[field], lot[field], "E holding cost basis mismatch")
+                if p["entry_date"] != lot["entry_date"]:
+                    raise r.ReportInputError("E holding entry date mismatch")
+            r.same(new["cash"], cash, "E cash differs from confirmed fills")
+            r.same(
+                new["nav"],
+                cash + sum(r.number(p["mark"]) * r.number(p["shares"]) for p in held.values()),
+                "E marked NAV mismatch",
+            )
+            r.same(close["audit"]["cash_recon_diff_yen"], 0, "E cash audit unresolved")
+            r.same(close["audit"]["ending_equity"], new["nav"], "E close audit NAV mismatch")
+            state = deepcopy(new)
+        if latest["last_mark"] == asof:
+            for field in ("cash", "nav"):
+                r.same(latest[field], state[field], "E current state and confirmed closes disagree")
+            if latest["positions"] != state["positions"]:
+                raise r.ReportInputError("E latest holdings and confirmed close disagree")
+    state["realized"] = sum(t["net"] for t in trades)
+    state["unrealized"] = sum(
+        (p["mark"] - p["entry_price"]) * p["shares"] - p["entry_fee"] for p in state["positions"]
+    )
+    r.same(
+        state["nav"],
+        cfg["capital"] + state["realized"] + state["unrealized"],
+        "E total PnL mismatch",
+    )
+    return state, trades, fees, []
+
+
+def holdings(state, prices, master, asof):
+    r = _api()
+    rows = []
+    for p in sorted(state["positions"], key=lambda p: (p["code"], p["strategy"])):
+        code = p["code"]
+        price = prices.get(code, {})
+        if price.get("Date") != asof or state["last_mark"] != asof:
+            raise r.ReportInputError("E holding official close missing or stale")
+        current = r.number(price["C"])
+        r.same(current, p["mark"], "E official and saved close disagree")
+        cost = p["shares"] * p["entry_price"] + p["entry_fee"]
+        value = p["shares"] * current
+        rows.append(
+            dict(
+                code=code[:4],
+                source_code=code,
+                strategy=p["strategy"],
+                name=(master.get(code, {}).get("CoName") or "名称未確認") + " / " + p["strategy"],
+                shares=p["shares"],
+                entry_date=p["entry_date"],
+                entry_price=p["entry_price"],
+                current_price=current,
+                price_date=asof,
+                cost=cost,
+                market_value=value,
+                entry_fee=p["entry_fee"],
+                unrealized_jpy=value - cost,
+                unrealized_pct=(value / cost - 1) * 100,
+                note="取得費用込み。将来の売却費用は未控除",
+            )
+        )
+    r.same(sum(p["unrealized_jpy"] for p in rows), state["unrealized"], "E unrealized mismatch")
+    return rows
+
+
+def planned(reader, plan, state, next_day, master):
+    r = _api()
+    with closing(_connection(reader)) as db:
+        row = db.execute("SELECT body FROM decisions WHERE day=?", (next_day,)).fetchone()
+    if not row:
+        raise r.ReportInputError("E next morning decision not observed yet")
+    decision = json.loads(row[0])
+    _decision(decision, next_day, reader.now)
+    if decision["signal"] != state["last_mark"]:
+        raise r.ReportInputError("E next decision uses stale account")
+    book, _ = store.roots(reader.project)
+    stopped = any(
+        p.exists()
+        for p in (
+            book / "STOP",
+            reader.project / "data/plan-forward/STOP",
+            reader.project / "data/swing-forward/STOP",
+        )
+    )
+    rows = []
+    for strategy, field in (("D", "d_orders"), ("V", "v_orders")):
+        for pick in decision.get(field, []):
+            code = pick["code"]
+            rows.append(
+                dict(
+                    code=code[:4],
+                    source_code=code,
+                    strategy=strategy,
+                    name=(master.get(code, {}).get("CoName") or "名称未確認") + " / " + strategy,
+                    shares=pick.get("shares"),
+                    prev_close=None,
+                    limit_price=pick["limit_price"],
+                    rank=None,
+                    target=next_day,
+                    status="canceled_stopped" if stopped else "conditional",
+                    reason="停止スイッチにより新規停止"
+                    if stopped
+                    else "寄付板・売却後現金・手数料確認後に数量確定。模擬指示",
+                )
+            )
+    reason = (
+        "停止スイッチにより新規停止"
+        if stopped
+        else None
+        if rows
+        else "保存済み朝判定で買付予定なし"
+    )
+    return rows, reason, decision

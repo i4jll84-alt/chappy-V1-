@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
-from trading_system.plan_forward import STATUS_LABELS, display_status
+from trading_system.plan_forward import STATUS_LABELS, display_status, include_plan_e
 from trading_system.plan_holdings import HoldingsReader, ordered_accounts, positive
 from trading_system.plan_performance import PROFIT_COLOURS, performance, profit_display, profit_tag
 from trading_system.plan_schedule import EVENING_CHECK
@@ -137,6 +137,16 @@ def account_line(plan):
         label = "寄付候補確定" if plan.get("picks") else "判定済・候補0"
     elif state == "ready" and plan.get("candidates") == 0:
         label = "判定済・候補0"
+    risk_visible = plan.get("adapter") == "plan_e_v2" and state not in {
+        "operator_stop",
+        "error",
+        "calendar_unconfirmed",
+        "needs_review",
+    }
+    if risk_visible and plan.get("halt_active"):
+        label = "DD停止・既存建玉の出口継続"
+    elif risk_visible and plan.get("risk_state") == "YELLOW_INSPECT":
+        label = "DD警戒・要点検"
     count = plan.get("positions")
     if isinstance(count, (dict, list)):
         count = len(count)
@@ -573,7 +583,11 @@ class PlanDashboard:
         self.refresh()
         now = datetime.now(JST)
         self.saved_label.set(saved_evening_work(self.project, now, self.last_values[2]))
-        self.schedule_label.set("07:40 寄付前確認　　平日22:00 日足保存・情報取得・引け処理")
+        self.schedule_label.set(
+            "07:40 寄付前確認　　08:15 プランE日証金判定　　平日22:00 引け処理"
+            if (self.project / "config/plan-e-v2.json").is_file()
+            else "07:40 寄付前確認　　平日22:00 日足保存・情報取得・引け処理"
+        )
         self.check_morning(now, opening)
         self.check_deadline(now)
         self.check_evening(now)
@@ -702,6 +716,8 @@ class PlanDashboard:
             self.child = None
         running = self.busy()
         summary, summary_issue = read_report(self.root / "summary.json")
+        if isinstance(summary.get("plans"), dict):
+            include_plan_e(self.root, summary)
         rec, rec_issue = read_report(self.root / "recovery/latest.json")
         now = datetime.now(JST)
         day = now.date().isoformat()
@@ -739,6 +755,15 @@ class PlanDashboard:
         self.checked.set(
             "ペーパー口座　　最終確認 " + (summary_issue or clock_label(summary.get("checked_at")))
         )
+        e_plan = plans.get("E", {})
+        if e_plan.get("adapter") == "plan_e_v2":
+            messages = e_plan.get("alerts") or []
+            if messages:
+                self.checked.set(self.checked.get() + "　" + "／".join(messages))
+                notice = (e_plan.get("last_mark"), tuple(messages))
+                if getattr(self, "_e_notice", None) != notice:
+                    self._e_notice = notice
+                    self.frame.bell()
         self.plans = summary.get("plans", {})
         if not isinstance(self.plans, dict) or not all(
             isinstance(p, dict) for p in self.plans.values()
@@ -858,6 +883,18 @@ class PlanDashboard:
             + (f"\n{issue}" if issue else "")
             + (f"\n朝の判定根拠　{source}" if source else "")
         )
+        if plan.get("adapter") == "plan_e_v2":
+            dd, invested = plan.get("drawdown_pct"), plan.get("invested_pct")
+            summary += "\n通常 D40%／V60%　逆風時 D20%／V30%　楽天RSS受信板・現物"
+            if dd is not None and invested is not None:
+                summary += f"\nDD {dd:.2f}%　投資比率 {invested:.2f}%　最終評価 {line[4]}"
+            jsf = plan.get("jsf_ready_at_0815")
+            summary += (
+                "\n08:15 日証金　"
+                + {True: "確認済み", False: "不足・D新規見送り", None: "未観測"}[jsf]
+            )
+            if plan.get("alerts"):
+                summary += "\n" + "\n".join(plan["alerts"])
         if field == "plan":
             return summary
         if field == "state":

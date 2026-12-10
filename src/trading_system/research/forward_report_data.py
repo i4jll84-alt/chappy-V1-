@@ -771,6 +771,10 @@ def _shared_holdings(state, prices, master, asof):
 
 
 def _holdings(state, plan, prices, master, asof):
+    if plan.get("adapter") == "plan_e_v2":
+        from .plan_e_v2.report import holdings
+
+        return holdings(state, prices, master, asof)
     if plan.get("adapter") == "shared_c_forward":
         return _shared_holdings(state, prices, master, asof)
     result = []
@@ -866,6 +870,10 @@ def _next_stop(reader, plan, decision, target):
 
 
 def _planned(reader, plan, state, next_day, master):
+    if plan.get("adapter") == "plan_e_v2":
+        from .plan_e_v2.report import planned
+
+        return planned(reader, plan, state, next_day, master)
     if plan["id"] == "B" and plan.get("adapter") != "plan_b_v21":
         decision = state["next_decision"]
         if decision.get("order_date") != next_day or decision.get("state") != "ready":
@@ -985,6 +993,11 @@ def build_report_packet(project, asof, *, now=None):
     reader = _Reader(project, now)
     registry = reader.read(reader.project / "config/forward-plans.json")["plans"]
     active = {p["id"]: p for p in registry if p["stage"] == "active"}
+    from .plan_e_v2 import report as e_report
+
+    new_e = e_report.selection(reader, asof)
+    if new_e:
+        active["E"] = new_e
     v21 = active.get("B", {}).get("adapter") == "plan_b_v21"
     ids = ("A", "B", "A9", "A10") if v21 else ACTIVE_IDS
     retired = {p["id"] for p in registry if p["stage"] == "retired"}
@@ -998,6 +1011,8 @@ def build_report_packet(project, asof, *, now=None):
     for key, spec in active.items():
         if key not in ids and spec.get("adapter") == "shared_c_forward":
             ids = (*ids, key)
+    if new_e:
+        ids = (*[key for key in ids if key in active], "E")
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
     start = min(p["start"] for p in active.values())
@@ -1052,6 +1067,8 @@ def build_report_packet(project, asof, *, now=None):
                 loader = _v21_account
             elif plan.get("adapter") == "shared_c_forward":
                 loader = _shared_account
+            elif plan.get("adapter") == "plan_e_v2":
+                loader = e_report.account
             state, closed, fees, _ = loader(reader, plan, asof, required)
             if key == "C":
                 close = reader.read(
@@ -1062,7 +1079,11 @@ def build_report_packet(project, asof, *, now=None):
             for trade in closed:
                 trade["name"] = (
                     master.get(trade["source_code"], {}).get("CoName") or "名称未確認"
-                ) + (" / " + trade["strategy"] if plan.get("adapter") == "shared_c_forward" else "")
+                ) + (
+                    " / " + trade["strategy"]
+                    if plan.get("adapter") in {"shared_c_forward", "plan_e_v2"}
+                    else ""
+                )
             cumulative, curve = 0.0, []
             byday = defaultdict(float)
             for trade in closed:

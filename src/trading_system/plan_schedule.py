@@ -21,7 +21,7 @@ def _run_scheduled_close(project, *, now=None):
 
 
 def run_scheduled_close(project, *, now=None):
-    from trading_system.research import plan_e_forward
+    from trading_system.research.plan_e_v2 import active as plan_e_forward
 
     try:
         return _run_scheduled_close(project, now=now)
