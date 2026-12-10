@@ -3,7 +3,7 @@
     {
       "id": "C_SHARED",
       "name": "逆張りD 5-2＋新プランB 1-A（共通信用口座）",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "shared_c_forward",
       "version": "shared-c-d52-b1a-140-20261203",
       "start": "2026-12-02",
@@ -23,7 +23,7 @@
     {
       "id": "B",
       "name": "V21 寄付指値・2ATR追随逆指値",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "plan_b_v21",
       "version": "v21-opening-limit-atr-v1",
       "start": "2026-11-27",
@@ -35,7 +35,7 @@
     {
       "id": "C500",
       "name": "日足",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-11-27",
@@ -47,7 +47,7 @@
     {
       "id": "C500M",
       "name": "楽天RSS板",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-11-27",
@@ -60,7 +60,7 @@
     {
       "id": "B_SL20",
       "name": "V21 寄付指値・2ATR追随逆指値・固定20%損切り",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "plan_b_v21",
       "version": "v21-opening-limit-atr-v1",
       "start": "2026-12-01",
@@ -72,7 +72,7 @@
     {
       "id": "C500_SL10",
       "name": "日足・固定10%損切り",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-12-01",
@@ -84,7 +84,7 @@
     {
       "id": "C500M_SL10",
       "name": "楽天RSS板・固定10%損切り",
-      "stage": "active",
+      "stage": "retired",
       "adapter": "plan_c500",
       "version": "c500-topix25-sector3-v1",
       "start": "2026-12-01",
@@ -120,6 +120,17 @@
       "version": "s3-jsf-morning-fixed10-v1",
       "start": "2026-11-25",
       "capital": 3000000
+    },
+    {
+      "id": "D",
+      "name": "逆張りD 5-2単独（日足・片道滑り0.10%）",
+      "stage": "retired",
+      "adapter": "shared_c_forward",
+      "version": "d52-daily-slip10-20261207",
+      "start": "2026-12-07",
+      "capital": 5000000,
+      "execution_model": "d52_daily_bar_10bps_v1",
+      "display_name": "D（逆張り5-2・日足）"
     }
   ],
   "jsf_morning": {
