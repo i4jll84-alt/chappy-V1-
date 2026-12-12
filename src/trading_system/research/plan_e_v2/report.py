@@ -82,6 +82,7 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
             margin_account=True, margin_notional=0.0, maint_ratio=None, total_accrued_interest=0.0
         )
     calendar_cache = {}
+    mixed = cfg.get("funding_policy") == "reserve_v_then_cash_first"
     managed = "capital_management" in cfg
     if managed:
         state.update(store.initial_fields(cfg), peak=cash, halt_ref_peak=cash, halt_active=False)
@@ -167,6 +168,17 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                 if len(proof) != 1:
                     raise r.ReportInputError("E fill board evidence missing or ambiguous")
                 financed = credit and order["strategy"] == "D"
+                if mixed and financed:
+                    if order["side"] == "BUY":
+                        pick = next(
+                            (x for x in decision["d_orders"] if x["code"] == order["code"]), {}
+                        )
+                        if pick.get("funding") not in {"cash", "margin"}:
+                            raise r.ReportInputError("E unknown preopen funding")
+                        financed = pick["funding"] == "margin"
+                    else:
+                        held_lot = lots.get(("D", order["code"]), {})
+                        financed = held_lot.get("trade_type") == "MARGIN_LONG"
                 if credit and order["trade_type"] != ("MARGIN_LONG" if financed else "SPOT"):
                     raise r.ReportInputError("E credit fill funding mismatch")
                 if not financed or order["side"] == "SELL":
@@ -180,6 +192,8 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                     if key in lots:
                         raise r.ReportInputError("E duplicate entry lot")
                     lots[key] = dict(shares=qty, entry_price=price, entry_fee=paid, entry_date=day)
+                    if mixed:
+                        lots[key]["trade_type"] = order["trade_type"]
                     if managed:
                         r.same(
                             order["cash_effect_yen"],
@@ -247,9 +261,10 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                 for field in ("shares", "entry_price", "entry_fee"):
                     r.same(p[field], lot[field], "E holding cost basis mismatch")
                 if credit:
-                    if p["trade_type"] != ("MARGIN_LONG" if key[0] == "D" else "SPOT"):
+                    financed = lot["trade_type"] == "MARGIN_LONG" if mixed else key[0] == "D"
+                    if p["trade_type"] != ("MARGIN_LONG" if financed else "SPOT"):
                         raise r.ReportInputError("E holding funding mismatch")
-                    if key[0] == "D":
+                    if financed:
                         amount = store.interest(lot, day, cfg)
                         r.same(p["accrued_interest"], amount, "E credit accrued interest mismatch")
                         if p.get("interest_last_calc_date") != day:
@@ -435,7 +450,7 @@ def planned(reader, plan, state, next_day, master, *, store=store, credit=False)
                     if stopped
                     else (
                         "寄付板・信用余力・維持率で数量確定"
-                        if strategy == "D"
+                        if strategy == "D" and pick.get("funding") != "cash"
                         else "寄付板・寄付前現金で数量確定"
                     )
                     if credit

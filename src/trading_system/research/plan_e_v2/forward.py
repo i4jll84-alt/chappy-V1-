@@ -111,6 +111,8 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
         else:
             doc.update(v_ready=False, v_orders=[], v_sell=[], v_audit=[])
             doc["errors"].append({"reason": "quarter_decision_not_sealed"})
+    if cfg.get("funding_policy") == "reserve_v_then_cash_first":
+        input_reader.freeze_funding(doc, state, cfg)
     fresh_state = state["last_mark"] == signal
     ready_at = clock()
     prospective = before_open and ready_at < stamp(day, 9, 0) and fresh_state
@@ -147,10 +149,11 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
 
     if sor.active(day):
         gate.update(requested_exchange=9, routing_model=sor.MODEL)
-        caps = sor.preopen_caps(doc, state, cfg)
-        for strategy, field in (("D", "d_orders"), ("V", "v_orders")):
-            for order in doc[field]:
-                order["sor_preopen_max_qty"] = caps[strategy, order["code"]]
+        if cfg.get("funding_policy") != "reserve_v_then_cash_first":
+            caps = sor.preopen_caps(doc, state, cfg)
+            for strategy, field in (("D", "d_orders"), ("V", "v_orders")):
+                for order in doc[field]:
+                    order["sor_preopen_max_qty"] = caps[strategy, order["code"]]
     doc.update(
         target=day,
         signal=signal,

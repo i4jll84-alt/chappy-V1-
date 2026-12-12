@@ -35,7 +35,7 @@ from reportlab.platypus import (
 )
 
 PLAN_ORDER = ("A", "B", "C", "A9", "A10")
-MARGIN_ADAPTERS = {"plan_e_v3", "plan_e_v3_cap980"}
+MARGIN_ADAPTERS = {"plan_e_v3", "plan_e_v3_cap980", "plan_e_cash_first"}
 E_ADAPTERS = {"plan_e_v2", *MARGIN_ADAPTERS}
 
 
@@ -55,6 +55,7 @@ def plan_order(packet):
     ids = tuple(packet.get("active_plan_ids", PLAN_ORDER))
     base = ids
     for key, adapter in (
+        ("E_cash_first", "plan_e_cash_first"),
         ("E_v3_cap980", "plan_e_v3_cap980"),
         ("E_v3", "plan_e_v3"),
         ("E", "plan_e_v2"),
@@ -590,7 +591,11 @@ def overview(packet: dict, period: str) -> list:
                     f"cash {money(account.get('cash'))}円 / "
                     f"信用建玉 {money(account.get('margin_notional'))}円 / "
                     f"未払金利 {money(account.get('total_accrued_interest'))}円。"
-                    "Vは現物、Dは信用買い。",
+                    + (
+                        "Vは現物、Dは現物優先・不足時のみ制度信用。"
+                        if account.get("adapter") == "plan_e_cash_first"
+                        else "Vは現物、Dは信用買い。"
+                    ),
                     "small",
                 )
             ]
@@ -924,7 +929,16 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         ),
         Spacer(1, 8),
     ]
-    if plan.get("adapter") in MARGIN_ADAPTERS:
+    if plan.get("adapter") == "plan_e_cash_first":
+        story.append(
+            p(
+                f"現物優先。NAV {money(plan.get('nav'))}円、現金 {money(plan.get('cash'))}円、"
+                f"信用建玉 {money(plan.get('margin_notional'))}円。Vは現物、Dは現物優先。"
+                "信用分だけ評価損益から未払金利を差し引き、返済時に売買費用を計上。",
+                "small",
+            )
+        )
+    elif plan.get("adapter") in MARGIN_ADAPTERS:
         story.append(
             p(
                 f"信用買いあり。NAV {money(plan.get('nav'))}円、cash {money(plan.get('cash'))}円、"
@@ -998,7 +1012,10 @@ def plan_story(key: str, plan: dict, packet: dict, period: str, chart: Drawing) 
         *holding_table(holdings),
         Spacer(1, 3),
         p(
-            "V現物の評価損益は買付費用込み。D信用の評価損益は未払金利控除済み、売買費用は決済時に一度だけ控除。将来の売却費用は未控除。"
+            "現物は買付費用込み。信用は未払金利を控除済みで返済時に売買費用を計上。"
+            if plan.get("adapter") == "plan_e_cash_first"
+            else "V現物の評価損益は買付費用込み。D信用の評価損益は未払金利控除済み、"
+            "売買費用は決済時に一度だけ控除。将来の売却費用は未控除。"
             if plan.get("adapter") in MARGIN_ADAPTERS
             else "共通Cの保有含み損益は買付費用を再控除しません。買付費用はcash控除済み。"
             "信用金利は決済時計上のため未払金利・将来の売却費用は未控除。"
@@ -1072,7 +1089,10 @@ def methodology_story(packet: dict) -> list:
                 "保有分の買付費用・未決済損益を含む信用NAVとは別です。D/Bで同じ銘柄を持つ場合も別建玉で表示。",
             )
         )
-    if any(p.get("adapter") in MARGIN_ADAPTERS for p in packet.get("plans", {}).values()):
+    if any(
+        p.get("adapter") in {"plan_e_v3", "plan_e_v3_cap980"}
+        for p in packet.get("plans", {}).values()
+    ):
         entries.append(
             (
                 "プランE（信用買いあり）",

@@ -36,7 +36,7 @@ def save(path, data):
 @pytest.fixture
 def project(tmp_path):
     source = Path(__file__).resolve().parents[1]
-    for _, package, filename, _ in plan_e_accounts.SPECS:
+    for _, package, filename, _ in plan_e_accounts.SPECS[:3]:
         target = tmp_path / "config" / filename
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((source / "config" / filename).read_bytes())
@@ -91,7 +91,7 @@ def test_existing_schedule_runs_three_accounts_even_after_one_export_failure(pro
 
 def test_rss_union_and_cap_only_subscription(project):
     for (_, package, _, _), codes in zip(
-        plan_e_accounts.SPECS, (["12340"], ["56780"], ["12340", "90120"]), strict=True
+        plan_e_accounts.SPECS[:3], (["12340"], ["56780"], ["12340", "90120"]), strict=True
     ):
         journal = import_module("trading_system.research." + package + ".store")
         save(

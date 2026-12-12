@@ -258,7 +258,7 @@ def export(db, out, cfg):
     later reconciliations; this is not a historic as-of reconstruction.
     """
     managed = "capital_management" in cfg
-    credit = managed or cfg.get("plan_id") == "plan_e_v3"
+    credit = managed or cfg.get("plan_id") in {"plan_e_v3", "plan_e_cash_first"}
     credit_fields = (
         "spot_market_value margin_notional maint_ratio total_accrued_interest "
         "margin_interest_paid margin_fees_paid collateral_value gross_leverage"

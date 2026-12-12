@@ -27,7 +27,12 @@ BASE = "http://127.0.0.1:18080/kabusapi"
 def targets(project, day):
     symbols = set()
     ready = True
-    for journal in (cash, credit, capped):
+    journals = [cash, credit, capped]
+    if (project / "config/plan-e-cash-first.json").is_file():
+        from .plan_e_cash_first import store as cash_first
+
+        journals.append(cash_first)
+    for journal in journals:
         book, _ = journal.roots(project)
         if (book / "STOP").exists():
             continue

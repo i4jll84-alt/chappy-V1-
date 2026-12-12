@@ -79,6 +79,9 @@ def positions(project, key, plan):
             if (
                 key in MARGIN_IDS
                 and pos["trade_type"] != {"D": "MARGIN_LONG", "V": "SPOT"}[pos["strategy"]]
+                and not (
+                    key == "E_cash_first" and pos["strategy"] == "D" and pos["trade_type"] == "SPOT"
+                )
             ):
                 raise ValueError("invalid paper financing type")
             margin = key in MARGIN_IDS and pos["trade_type"] == "MARGIN_LONG"

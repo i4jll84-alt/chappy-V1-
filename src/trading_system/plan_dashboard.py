@@ -1063,7 +1063,11 @@ class PlanDashboard:
         if plan.get("adapter") in ADAPTERS:
             dd, invested = plan.get("drawdown_pct"), plan.get("invested_pct")
             if plan.get("adapter") in MARGIN_ADAPTERS:
-                summary += "\n信用買いあり（独立ペーパー口座）"
+                summary += (
+                    "\nDは現物優先・不足時のみ制度信用、Vは現物"
+                    if plan.get("adapter") == "plan_e_cash_first"
+                    else "\n信用買いあり（独立ペーパー口座）"
+                )
                 ratio = plan.get("maint_ratio")
                 summary += (
                     f"\n信用建玉 {yen(plan.get('margin_notional'))}　"

@@ -16,6 +16,9 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 
+from trading_system.plan_e_accounts import ADAPTERS as E_ADAPTERS
+from trading_system.plan_e_accounts import MARGIN_ADAPTERS as E_MARGIN_ADAPTERS
+
 from . import a0_5_book, a0_5_inputs, plan_a_forward, swing_forward
 from .daytrade_universe import calendar_days, dated_inputs
 
@@ -771,7 +774,7 @@ def _shared_holdings(state, prices, master, asof):
 
 
 def _holdings(state, plan, prices, master, asof):
-    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}:
+    if plan.get("adapter") in E_ADAPTERS:
         from importlib import import_module
 
         adapter = import_module("." + plan["adapter"] + ".report", __package__)
@@ -871,7 +874,7 @@ def _next_stop(reader, plan, decision, target):
 
 
 def _planned(reader, plan, state, next_day, master):
-    if plan.get("adapter") in {"plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}:
+    if plan.get("adapter") in E_ADAPTERS:
         from importlib import import_module
 
         adapter = import_module("." + plan["adapter"] + ".report", __package__)
@@ -1014,6 +1017,11 @@ def build_report_packet(project, asof, *, now=None):
         capped_e = capped_report.selection(reader, asof)
         if capped_e:
             active["E_v3_cap980"] = capped_e
+    from .plan_e_cash_first import report as first_report
+
+    first_e = first_report.selection(reader, asof)
+    if first_e:
+        active["E_cash_first"] = first_e
     v21 = active.get("B", {}).get("adapter") == "plan_b_v21"
     ids = ("A", "B", "A9", "A10") if v21 else ACTIVE_IDS
     retired = {p["id"] for p in registry if p["stage"] == "retired"}
@@ -1033,6 +1041,8 @@ def build_report_packet(project, asof, *, now=None):
         ids = (*[key for key in ids if key in active], "E_v3")
     if capped_e:
         ids = (*[key for key in ids if key in active], "E_v3_cap980")
+    if first_e:
+        ids = (*[key for key in ids if key in active], "E_cash_first")
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
     start = min(p["start"] for p in active.values())
@@ -1093,13 +1103,15 @@ def build_report_packet(project, asof, *, now=None):
                 loader = margin_report.account
             elif plan.get("adapter") == "plan_e_v3_cap980":
                 loader = capped_report.account
+            elif plan.get("adapter") == "plan_e_cash_first":
+                loader = first_report.account
             state, closed, fees, _ = loader(reader, plan, asof, required)
             if key == "C":
                 close = reader.read(
                     reader.project / "data/plan-forward/accounts/C/sessions" / asof / "close.json"
                 )
                 state["_native_hash"] = close["native_sha256"]
-            if plan.get("adapter") in {"plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}:
+            if plan.get("adapter") in E_ADAPTERS:
                 row["paper_monitor"] = state["paper_monitor"]
             holdings = _holdings(state, plan, prices, master, asof)
             for trade in closed:
@@ -1107,8 +1119,7 @@ def build_report_packet(project, asof, *, now=None):
                     master.get(trade["source_code"], {}).get("CoName") or "名称未確認"
                 ) + (
                     " / " + trade["strategy"]
-                    if plan.get("adapter")
-                    in {"shared_c_forward", "plan_e_v2", "plan_e_v3", "plan_e_v3_cap980"}
+                    if plan.get("adapter") in {"shared_c_forward", *E_ADAPTERS}
                     else ""
                 )
             cumulative, curve = 0.0, []
@@ -1162,7 +1173,7 @@ def build_report_packet(project, asof, *, now=None):
                         plan_start=plan["start"],
                     )
                 )
-                if plan.get("adapter") in {"shared_c_forward", "plan_e_v3", "plan_e_v3_cap980"}:
+                if plan.get("adapter") in {"shared_c_forward", *E_MARGIN_ADAPTERS}:
                     metric["commission_fees_jpy"] = metric["fees"]
                     metric["interest_jpy"] = sum(
                         t["interest"] for t in closed if metric["start"] <= t["exit_date"] <= asof
@@ -1177,7 +1188,7 @@ def build_report_packet(project, asof, *, now=None):
                     "同じ市場時刻では売却先行を仮定。引けは事前に定めた数量のMOC全約定仮定で、"
                     "実際の引け成立数量・自己約定実績は未確認。信用NAVはcash＋保有の含み損益。",
                 )
-            if plan.get("adapter") in {"plan_e_v3", "plan_e_v3_cap980"}:
+            if plan.get("adapter") in E_MARGIN_ADAPTERS:
                 row.update(
                     margin_account=True,
                     total_accrued_interest=state["total_accrued_interest"],
@@ -1205,7 +1216,7 @@ def build_report_packet(project, asof, *, now=None):
                 fees=sum(r["fee"] for r in fees)
                 + (
                     sum(t["interest"] for t in closed)
-                    if plan.get("adapter") in {"plan_e_v3", "plan_e_v3_cap980"}
+                    if plan.get("adapter") in E_MARGIN_ADAPTERS
                     else 0
                 ),
                 planned_buys=planned,

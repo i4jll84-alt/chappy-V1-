@@ -9,6 +9,7 @@ SPECS = (
         "plan-e-v3-cap980.json",
         "プランE（信用買い７５％再投資cap980)",
     ),
+    ("E_cash_first", "plan_e_cash_first", "plan-e-cash-first.json", "プランE（現物優先）"),
 )
 IDS = frozenset(key for key, _, _, _ in SPECS)
 ADAPTERS = frozenset(package for _, package, _, _ in SPECS)
