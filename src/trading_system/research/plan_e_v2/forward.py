@@ -143,6 +143,14 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
     gate["observation_status"] = (
         "PREOPEN" if before_open and ready_at < stamp(day, 9, 0) else "MISSED_PREOPEN"
     )
+    from .. import plan_e_sor as sor
+
+    if sor.active(day):
+        gate.update(requested_exchange=9, routing_model=sor.MODEL)
+        caps = sor.preopen_caps(doc, state, cfg)
+        for strategy, field in (("D", "d_orders"), ("V", "v_orders")):
+            for order in doc[field]:
+                order["sor_preopen_max_qty"] = caps[strategy, order["code"]]
     doc.update(
         target=day,
         signal=signal,

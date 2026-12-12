@@ -5,11 +5,12 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from test_plan_e_sor import seed_sor_eligibility
 
 from trading_system.research import forward_report_data
 from trading_system.research.plan_e_v3 import accounting, execution, report, store
 
-DAY, END = "2026-12-11", "2026-12-14"
+DAY, END = "2026-12-18", "2026-12-21"
 NOW = datetime.fromisoformat(END + "T23:00:00+09:00")
 
 
@@ -22,8 +23,8 @@ def quote(day, opening, bid, ask):
             _rss_non_special=True,
             OpeningPrice=opening,
             OpeningPriceTime=event,
-            Buy1=dict(Price=bid, Qty=10000, Time=known.isoformat()),
-            Sell1=dict(Price=ask, Qty=10000, Time=known.isoformat()),
+            Buy1=dict(Price=bid, Qty=10000, Time=known.isoformat(), Sign="0101"),
+            Sell1=dict(Price=ask, Qty=10000, Time=known.isoformat(), Sign="0101"),
         ),
         dict(sample_id=day, known_at=known.isoformat(), sha256="synthetic-test-book"),
     )
@@ -38,8 +39,8 @@ def ledger(tmp_path, monkeypatch):
     (config / "forward-plans.json").write_text(json.dumps(dict(plans=[])), encoding="utf-8")
     cfg = store.config(tmp_path)
     boards = {DAY: [quote(DAY, 1000, 999, 1000)], END: [quote(END, 1200, 1200, 1201)]}
-    monkeypatch.setattr(execution.shared.rss, "quote_policy", lambda _: cfg["board_quote_policy"])
-    monkeypatch.setattr(execution.shared.rss, "snapshots", lambda _, day, code, **kw: boards[day])
+    seed_sor_eligibility(tmp_path, [DAY, END])
+    monkeypatch.setattr(execution.sor, "snapshots", lambda _, day, code, **kw: boards[day])
     db = store.connect(store.roots(tmp_path)[0], cfg)
     closes = {}
     try:

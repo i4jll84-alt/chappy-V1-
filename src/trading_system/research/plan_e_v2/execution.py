@@ -9,6 +9,7 @@ import copy
 import math
 from datetime import date
 
+from .. import plan_e_sor as sor
 from .. import shared_c_execution as shared
 from .books import BoardHold, event_book
 
@@ -75,10 +76,14 @@ def settle(project, decision, state, close_frame, cfg):
     """
     evidence = [
         dict(
-            model=MODEL,
+            model=sor.MODEL if sor.active(decision["target"]) else MODEL,
             paper_only=True,
-            execution="estimated_best_displayed_side",
-            timing_assumption="same_market_timestamp_sell_before_buy",
+            execution="tse_auction_or_displayed_proxy"
+            if sor.active(decision["target"])
+            else "estimated_best_displayed_side",
+            timing_assumption="preopen_cash_only"
+            if sor.active(decision["target"])
+            else "same_market_timestamp_sell_before_buy",
         )
     ]
     orders = []
@@ -263,18 +268,25 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
                     close=bar["Close"],
                 )
             )
+    sor_day = sor.active(day)
+    caps = sor.preopen_caps(decision, state, cfg) if sor_day else {}
     policy = None
     if required:
-        policy = shared.rss.quote_policy(project)
-        if (
-            policy != cfg["board_quote_policy"]
-            or cfg["quote_max_age_seconds"] != shared.market.MAX_AGE.total_seconds()
-        ):
+        policy = sor.QUOTE_POLICY if sor_day else shared.rss.quote_policy(project)
+        if (not sor_day and policy != cfg["board_quote_policy"]) or cfg[
+            "quote_max_age_seconds"
+        ] != shared.market.MAX_AGE.total_seconds():
             _review("frozen_quote_policy_mismatch", evidence)
     for code, requests in required.items():
         try:
             observations[code] = shared._observations(
-                project, day, code, bars[code], policy, evidence
+                project,
+                day,
+                code,
+                bars[code],
+                policy,
+                evidence,
+                source=sor.snapshots if sor_day else None,
             )
         except shared.SharedCReview as exc:
             reason = str(exc).removeprefix("shared_c_review:").split(":")[0]
@@ -339,11 +351,15 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             reason=reason,
             paper_only=True,
         )
+        if sor_day:
+            row.update(sor.instruction(side, session, False, reason))
         rows_log.append(row)
         return charge
 
     def hold(item, side, session, event, ref, qty, reason, limit=None):
         row = _pending(day, item, side, session, qty, event, ref, limit)
+        if sor_day:
+            row.update(sor.instruction(side, session, False, item.get("sell_reason")))
         row.update(fill_status="PENDING_BOARD", filled_qty=0, reason=reason, commission_yen=0)
         rows_log.append(row)
         if side == "SELL":
@@ -365,6 +381,9 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
         try:
             if code in missing:
                 raise BoardHold(missing[code])
+            check_time = None
+            if sor_day:
+                check_time = sor.check(project, code, event, side, False, qty, limit, session)
             selected = event_book(observations[code][0], event, ref_price, policy, session)
         except BoardHold as exc:
             rows_log.remove(pending)
@@ -372,9 +391,13 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             return None, 0, 0.0, None
         at, board, raw, levels = selected
         quote_side = "Sell1" if side == "BUY" else "Buy1"
-        px, depth = levels[1 if side == "BUY" else 0]
-        pending.update(board_quote_price=px, board_quote_qty=depth, known_at=at.isoformat())
-        key = code, quote_side, board[quote_side]["Time"], px, depth
+        quote_price, depth = levels[1 if side == "BUY" else 0]
+        auction = sor_day and session in ("OPEN", "CLOSE") and reason != "stop_gap_open"
+        px = ref_price if auction else quote_price
+        pending.update(
+            board_quote_price=quote_price, board_quote_qty=depth, known_at=at.isoformat()
+        )
+        key = code, quote_side, board[quote_side]["Time"], quote_price, depth
         remaining = max(0, depth - used_depth.get(key, 0))
         if side == "SELL" and remaining < qty:
             rows_log.remove(pending)
@@ -389,7 +412,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
                 limit,
             )
             rows_log[-1].update(
-                board_quote_price=px, board_quote_qty=remaining, known_at=at.isoformat()
+                board_quote_price=quote_price, board_quote_qty=remaining, known_at=at.isoformat()
             )
             return None, 0, 0.0, at
         filled = qty if side == "SELL" else min(qty, remaining // lot * lot)
@@ -410,11 +433,15 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             limit,
             px,
             filled,
-            px,
+            quote_price,
             depth,
             at,
             reason,
         )
+        if sor_day:
+            rows_log[-1].update(broker_checked_at=check_time)
+            if session == "INTRADAY_STOP" or reason == "stop_gap_open":
+                rows_log[-1]["stop_trigger_price"] = item["stop_price"]
         evidence.append(
             dict(
                 raw,
@@ -568,7 +595,9 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             if current_event is not None and opening < current_event:
                 continue
             unreceived = [
-                s for s in opening_sales if s["event"] != opening and s["known"] > opening
+                s
+                for s in opening_sales
+                if sor_day or (s["event"] != opening and s["known"] > opening)
             ]
             cash = (
                 result["cash"]
@@ -610,7 +639,9 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
         reserve_d(event)
         passed.add(id(item))
         unavailable = sum(
-            s["proceeds"] for s in opening_sales if s["event"] != event and s["known"] > event
+            s["proceeds"]
+            for s in opening_sales
+            if sor_day or (s["event"] != event and s["known"] > event)
         )
         actual_cash = max(0.0, result["cash"] - unavailable)
         actual_cash = max(
@@ -629,7 +660,8 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
                     - sum(
                         s["exposure"]
                         for s in opening_sales
-                        if s["strategy"] == "V" and s["event"] != event and s["known"] > event
+                        if s["strategy"] == "V"
+                        and (sor_day or (s["event"] != event and s["known"] > event))
                     ),
                 )
                 / remaining_v,
@@ -660,6 +692,10 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             ):
                 _review(f"d_order_exceeds_frozen_capacity:{code}", evidence)
             quantity = item["shares"] if allocation + 1e-6 >= item["reserve"] else 0
+        if sor_day:
+            quantity = min(
+                quantity, caps[strategy, code], item.get("sor_preopen_max_qty", quantity)
+            )
         if not quantity:
             log(
                 strategy,

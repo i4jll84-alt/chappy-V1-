@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from test_plan_e_sor import seed_sor_eligibility
 from test_plan_e_v3_report_replay import quote
 
 from trading_system.research import forward_report_data, shared_c_inputs
@@ -99,9 +100,9 @@ def test_report_replays_transfer_and_empty_sessions(project, monkeypatch):
         available_at="2027-02-24T12:00:00+09:00",
     )
     monkeypatch.setattr(store, "calendar_days", lambda *args: (flags, [ref]))
-    monkeypatch.setattr(hybrid.shared.rss, "quote_policy", lambda _: cfg["board_quote_policy"])
+    seed_sor_eligibility(project, dates)
     monkeypatch.setattr(
-        hybrid.shared.rss,
+        hybrid.sor,
         "snapshots",
         lambda _, day, code, **kw: [
             quote(day, 1000, 999, 1000) if day == dates[0] else quote(day, 1500, 1500, 1501)

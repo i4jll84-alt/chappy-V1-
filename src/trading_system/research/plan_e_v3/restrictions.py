@@ -135,6 +135,10 @@ def folder(project, day):
 
 def capture_if_due(project, day, clock):
     cutoff = datetime.combine(date.fromisoformat(day), time(8, 15), JST)
+    from .. import plan_e_sor
+
+    if plan_e_sor.active(day):
+        return None
     enabled = any(
         (project / "config" / name).is_file()
         for name in ("plan-e-v3.json", "plan-e-v3-cap980.json")

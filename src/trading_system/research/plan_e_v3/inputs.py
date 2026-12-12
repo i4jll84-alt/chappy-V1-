@@ -4,6 +4,7 @@ from datetime import date
 
 from trading_system.research.daytrade_universe import calendar_days, dated_inputs
 
+from .. import plan_e_sor as sor
 from ..plan_e_v2 import inputs as frozen
 from . import restrictions
 from .restrictions import capture_if_due
@@ -42,12 +43,14 @@ def prepare(project, signal, target, cutoff, state, cfg):
     if not doc["d_orders"]:
         return doc
     try:
-        published, blocked, receipt = restrictions.read(project, target, cutoff)
-        if not signal <= published <= target:
-            raise ValueError("broker_restriction_publication_stale:" + published)
+        blocked, receipt = {}, {}
+        if not sor.active(target):
+            published, blocked, receipt = restrictions.read(project, target, cutoff)
+            if not signal <= published <= target:
+                raise ValueError("broker_restriction_publication_stale:" + published)
+            doc["refs"].append({"dataset": "rakuten_standard_margin_restrictions", **receipt})
         _, master, refs = dated_inputs(project / "data/jquants", [signal], cutoff)
         doc["refs"].extend(refs)
-        doc["refs"].append({"dataset": "rakuten_standard_margin_restrictions", **receipt})
         accepted, excluded = [], []
         for order in doc["d_orders"]:
             code = order["code"]
@@ -69,11 +72,14 @@ def prepare(project, signal, target, cutoff, state, cfg):
                         margin_eligible=True,
                         margin_master_date=signal,
                         margin_class=str(row["Mrgn"]),
-                        restriction_sha256=receipt["sha256"],
+                        restriction_sha256=receipt.get("sha256"),
                     )
                 )
         doc.update(d_orders=accepted, margin_exclusions=excluded)
-        gate.update(margin_screen="checked", d_excluded_margin=len(excluded))
+        gate.update(
+            margin_screen="mufg_check_at_execution" if sor.active(target) else "checked",
+            d_excluded_margin=len(excluded),
+        )
     except frozen.ERRORS + (KeyError,) as exc:
         doc["d_orders"] = []
         doc["d_ready"] = False

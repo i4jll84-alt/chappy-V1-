@@ -2,6 +2,7 @@
 
 from functools import partial
 
+from .. import plan_e_sor as sor
 from ..plan_e_v2 import report as common
 from . import ADAPTER, CONFIG_FILE, DISPLAY_NAME, PLAN, store
 
@@ -22,9 +23,10 @@ def selection(reader, asof):
         start=cfg["seed_date"],
         capital=cfg["capital"],
         version=cfg["version"],
-        name="楽天RSS・V現物／D制度信用・四半期出金",
+        name=("三菱UFJ・SOR模擬" if sor.active(asof) else "楽天RSS")
+        + "・V現物／D制度信用・四半期出金",
         display_name=DISPLAY_NAME,
         margin_account=True,
         capital_managed=True,
-        execution_model="rakuten_rss_paper",
+        execution_model=sor.MODEL if sor.active(asof) else "rakuten_rss_paper",
     )

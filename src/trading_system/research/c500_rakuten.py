@@ -98,6 +98,10 @@ def capture_codes(project, day):
         if any(not isinstance(c, str) or not re.fullmatch(r"[0-9][0-9A-Z]{3}0", c) for c in extra):
             raise ValueError("shared_c_invalid_board_symbol")
         urgent.extend(c[:4] for c in extra)
+    from . import plan_e_sor
+
+    if plan_e_sor.active(day) and (project / "config/plan-e-v2.json").is_file():
+        return list(dict.fromkeys([*urgent, *candidates]))
     if (project / "config/plan-e-v2.json").is_file():
         from .plan_e_v2.forward import watch_codes as current_codes
 

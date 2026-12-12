@@ -23,7 +23,9 @@ GATE = (
 ORDER = (
     "trade_date order_id strategy side session_type code limit_price ref_price "
     "board_quote_price board_quote_qty order_qty filled_qty fill_status exec_price "
-    "slip_bp commission_yen valuation_status reason"
+    "slip_bp commission_yen valuation_status reason routing_model requested_exchange "
+    "board_exchange front_order_type cash_margin margin_trade_type stop_trigger_price "
+    "broker_checked_at"
 ).split()
 V_AUDIT = (
     "judge_date exec_date code action disclosure_cutoff_ok pbr expected_div_yield "

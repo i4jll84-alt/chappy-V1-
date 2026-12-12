@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 
+from .. import plan_e_sor as sor
 from . import forward, store
 
 
@@ -68,6 +69,10 @@ def status(project, *, store=store, identity=None):
             execution_model="rakuten_rss_paper",
         )
     )
+    if sor.active(datetime.now(forward.JST).date().isoformat()):
+        row.update(
+            name=row["name"].replace("楽天RSS", "三菱UFJ・SOR模擬"), execution_model=sor.MODEL
+        )
     try:
         state = json.loads((book / "state.json").read_bytes())
         batch = json.loads((book / "batch-status.json").read_bytes())

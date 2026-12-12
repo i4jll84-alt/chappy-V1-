@@ -76,8 +76,9 @@ def _ex_rights(bar):
     )
 
 
-def _observations(project, day, code, bar, policy, evidence):
-    rows = list(rss.snapshots(project, day, code, policy=policy, include_close=True))
+def _observations(project, day, code, bar, policy, evidence, *, source=None):
+    source = source or rss.snapshots
+    rows = list(source(project, day, code, policy=policy, include_close=True))
     if not rows:
         _review(f"no_received_board:{code}", evidence)
     opening = None

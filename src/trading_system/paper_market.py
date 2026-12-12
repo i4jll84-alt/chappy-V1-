@@ -88,6 +88,40 @@ def board_quotes(project, codes, now):
     return result
 
 
+def sor_quotes(project, codes, now):
+    from trading_system.research import plan_e_sor as sor
+
+    path = project / sor.FOLDER / "research.sqlite"
+    if not codes or not path.is_file():
+        return {}
+    day = now.astimezone(JST).date().isoformat()
+    result = {}
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)
+    ) as db:
+        for code in codes:
+            rows = db.execute(
+                "SELECT trade_time,price,known_at FROM samples WHERE symbol=? "
+                "AND known_at BETWEEN ? AND ? AND operation='board' AND http_status=200 "
+                "AND quality IN ('observed_book','incomplete_or_crossed_book') AND price>0 "
+                "ORDER BY known_at DESC,id DESC",
+                (code[:4], day, now.isoformat()),
+            )
+            for trade, value, known in rows:
+                at, received = sor.market.timestamp(trade), sor.market.timestamp(known)
+                price = positive(value)
+                if (
+                    at
+                    and received
+                    and price
+                    and sor.market.session(at, day)
+                    and at <= received <= now
+                ):
+                    result[code] = Quote(price, at, "三菱UFJ・東証保存値")
+                    break
+    return result
+
+
 def latest_quote(row, *feeds):
     choices = [feed[row["code"]] for feed in feeds if row["code"] in feed]
     day, close = row.get("price_date"), positive(row.get("current_price"))

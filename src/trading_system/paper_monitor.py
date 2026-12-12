@@ -25,10 +25,13 @@ from trading_system.paper_market import (
     price_status,
     rss_quotes,
     session_fills,
+    sor_quotes,
     valuation,
 )
 from trading_system.plan_dashboard import share_price
+from trading_system.plan_e_accounts import IDS
 from trading_system.plan_performance import PROFIT_COLOURS, profit_display, profit_tag, signed
+from trading_system.research import plan_e_sor
 
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -142,7 +145,24 @@ class MonitorWorker(threading.Thread):
                         board = {}
                         issue += " 楽天RSSの保存データを読めません。"
                     rss = rss_quotes(payload.get("quotes", {}), now)
-                    prices = {r["code"]: latest_quote(r, rss, board) for r in rows}
+                    sor_codes = {
+                        r["code"]
+                        for r in rows
+                        if r["plan"] in IDS
+                        and CODE.fullmatch(r["code"])
+                        and plan_e_sor.active(now.date().isoformat())
+                    }
+                    try:
+                        mufg = sor_quotes(self.project, sor_codes, now)
+                    except sqlite3.Error:
+                        mufg = {}
+                        issue += " 三菱UFJの保存データを読めません。"
+                    prices = {
+                        r["code"]: latest_quote(r, mufg)
+                        if r["code"] in sor_codes
+                        else latest_quote(r, rss, board)
+                        for r in rows
+                    }
                     bars = candles(payload.get("bars", []), selected[1], now) if selected else []
                     names = self.books.labels
                     self.output.put(

@@ -1063,7 +1063,7 @@ class PlanDashboard:
         if plan.get("adapter") in ADAPTERS:
             dd, invested = plan.get("drawdown_pct"), plan.get("invested_pct")
             if plan.get("adapter") in MARGIN_ADAPTERS:
-                summary += "\n楽天RSS受信板・信用買いあり（独立ペーパー口座）"
+                summary += "\n信用買いあり（独立ペーパー口座）"
                 ratio = plan.get("maint_ratio")
                 summary += (
                     f"\n信用建玉 {yen(plan.get('margin_notional'))}　"
@@ -1071,7 +1071,7 @@ class PlanDashboard:
                 )
                 summary += f"　維持率 {ratio:.2%}" if ratio is not None else "　維持率 未確認"
             else:
-                summary += "\n通常 D40%／V60%　逆風時 D20%／V30%　楽天RSS受信板・現物"
+                summary += "\n通常 D40%／V60%　逆風時 D20%／V30%　現物"
             if dd is not None and invested is not None:
                 summary += f"\nDD {dd:.2f}%　投資比率 {invested:.2f}%　最終評価 {line[4]}"
             # Current morning proof is independent of an older saved batch summary.

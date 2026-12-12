@@ -33,6 +33,11 @@ def event_book(rows, event, market_price, policy, session):
             raise BoardHold("stale_board")
         if session != "CLOSE" and at.time().isoformat() >= "15:25:00":
             raise BoardHold("event_book_unavailable")
+        if policy == "mufg_ordinary_book":
+            levels = market.displayed(board, at)
+            if not levels:
+                raise BoardHold("mufg_ordinary_book_unavailable")
+            return at, board, raw, levels
         if board.get("_rss_special"):
             raise BoardHold("special_quote")
         if not board.get("_rss_non_special"):

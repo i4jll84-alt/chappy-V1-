@@ -51,8 +51,8 @@ def same_trading_period(a, b):
     return (a.time() <= time(11, 30)) == (b.time() <= time(11, 30))
 
 
-def snapshots(project, day, code):
-    path = project / "data/mufg-panel/research.sqlite"
+def snapshots(project, day, code, *, path=None, include_close=False):
+    path = path or project / "data/mufg-panel/research.sqlite"
     tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -64,7 +64,13 @@ def snapshots(project, day, code):
             )
             for seq, start, end, quality, raw in rows:
                 at, started = timestamp(end), timestamp(start)
-                if not session(at, day) or started is None or not started <= at:
+                close = (
+                    include_close
+                    and at is not None
+                    and at.date().isoformat() == day
+                    and time(15, 30) < at.time() <= time(15, 32)
+                )
+                if not (session(at, day) or close) or started is None or started > at:
                     continue
                 if not raw or quality not in {"observed_book", "incomplete_or_crossed_book"}:
                     continue

@@ -6,6 +6,7 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
 
+from .. import plan_e_sor as sor
 from . import monitor, store
 
 
@@ -31,7 +32,7 @@ def selection(reader, asof):
         capital=cfg["capital"],
         version=cfg["version"],
         name="E（D改40%＋V3 60%・逆風時半減）",
-        execution_model="rakuten_rss_paper",
+        execution_model=sor.MODEL if sor.active(asof) else "rakuten_rss_paper",
     )
 
 
