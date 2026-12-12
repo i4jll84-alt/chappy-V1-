@@ -6,6 +6,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from trading_system import desktop_style as ui
 from trading_system.plan_e_accounts import (
     ADAPTERS,
     CAP_ADAPTER,
@@ -488,69 +489,93 @@ class PlanDashboard:
         self.morning = {}
         self.notebook = notebook
 
-        status_tab = ttk.Frame(notebook)
+        ui.configure(notebook)
+        self.status_tab = status_tab = ttk.Frame(notebook)
         self.e_only = bool(present_specs(project))
         notebook.add(status_tab, text="プランEの稼働状況" if self.e_only else "各プランの稼働状況")
-        canvas = tk.Canvas(status_tab, highlightthickness=0)
+        self.canvas = canvas = tk.Canvas(status_tab, highlightthickness=0, background=ui.PAGE)
         scrollbar = ttk.Scrollbar(status_tab, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
-        self.frame = tab = ttk.Frame(canvas, padding=(20, 12))
+        self.frame = tab = ttk.Frame(canvas, padding=(18, 15), style="Desk.TFrame")
         content = canvas.create_window(0, 0, window=tab, anchor="nw")
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(content, width=e.width))
         tab.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        heading = ttk.Frame(tab)
-        heading.pack(fill="x")
-        ttk.Label(heading, text="フォワードテスト", style="Title.TLabel").pack(side="left")
+        self.detail_open = False
+        self.open_panel = None
+        self.night_summary = "未確認"
         self.checked = tk.StringVar(master=tab)
-        ttk.Label(tab, textvariable=self.checked).pack(anchor="w", pady=(0, 10))
         self.schedule_label = tk.StringVar(master=tab)
-        ttk.Label(tab, textvariable=self.schedule_label).pack(anchor="w", pady=(0, 6))
         self.saved_label = tk.StringVar(master=tab)
-        ttk.Label(tab, textvariable=self.saved_label).pack(anchor="w", pady=(0, 5))
-
-        morning_box = ttk.LabelFrame(
-            tab,
-            text="プランEの08:15判定根拠" if self.e_only else "朝の起動だけで寄付に間に合ったか",
-            padding=(9, 4),
-        )
-        morning_box.pack(fill="x", pady=(0, 7))
         self.morning_label = tk.StringVar(master=tab)
-        ttk.Label(
-            morning_box, textvariable=self.morning_label, justify="left", wraplength=740
-        ).pack(anchor="w")
         self.plan_proof = tk.StringVar(master=tab)
-        ttk.Label(morning_box, textvariable=self.plan_proof, justify="left", wraplength=740).pack(
-            anchor="w"
+        self.warnings = {}
+        heading = ttk.Frame(tab, style="Desk.TFrame")
+        heading.pack(fill="x", pady=(0, 12))
+        title = notebook.tab(status_tab, "text")
+        ttk.Label(heading, text=title, style="Desk.TLabel", font=ui.TITLE).pack(side="left")
+        tk.Label(
+            heading, text="ペーパー口座", bg=ui.TINT, fg=ui.TEAL, font=ui.SMALL, padx=9, pady=4
+        ).pack(side="left", padx=12)
+        self.stamp = ttk.Label(heading, style="Sub.Desk.TLabel")
+        self.stamp.pack(side="right")
+        self.banner = tk.Button(
+            tab,
+            font=ui.BODY,
+            relief="flat",
+            bd=0,
+            padx=14,
+            pady=9,
+            anchor="w",
+            justify="left",
+            wraplength=720,
+            command=self.open_warning,
         )
-
+        self.banner.pack(fill="x", pady=(0, 12))
+        self.cells = None
         self.accounts = self.table(
             tab,
             [
-                ("plan", "口座", 126),
-                ("state", "判定・処理状態", 170),
-                ("nav", "純資産", 100),
-                ("net", "評価損益・率", 205),
-                ("hold", "保有数", 54),
-                ("mark", "最終評価日", 98),
-                ("entry", "対象寄付日", 100),
+                ("plan", "口座", 140),
+                ("state", "判定・処理状態", 148),
+                ("nav", "純資産", 122),
+                ("net", "評価損益・率", 120 if self.e_only else 192),
+                ("hold", "保有数", 62),
+                ("mark", "最終評価日", 93),
+                ("entry", "対象寄付日", 93),
             ],
             height=2,
+            scrollable=not self.e_only,
         )
         self.profit_colours(self.accounts)
-        self.accounts.column("plan", minwidth=113)
-        self.accounts.column("net", minwidth=175)
+        if self.e_only:
+            self.cells = ui.AccountCells(self.accounts, self.toggle_account)
+            for col in self.accounts["columns"]:
+                self.accounts.column(col, minwidth=self.accounts.column(col, "width") - 4)
         self.account_field = "plan"
         for key in self.accounts["columns"]:
             self.accounts.heading(key, command=lambda field=key: self.select_account_field(field))
-        self.accounts.bind("<<TreeviewSelect>>", lambda _e: self.show_account())
-        ttk.Label(
-            tab, text="口座の行を選び、項目名（純資産・保有数など）を押すと詳細を表示します。"
-        ).pack(anchor="w", pady=(4, 0))
+        self.accounts.bind("<<TreeviewSelect>>", self.account_selected, add=True)
+        self.accounts.bind("<Button-1>", self.click_account)
+        self.accounts.bind("<Return>", self.toggle_selected)
+        self.accounts.bind("<space>", self.toggle_selected)
+        self.accounts.bind("<Escape>", lambda _e: self.set_detail(False))
+        self.accounts.bind("<FocusIn>", self.paint_cells)
+        self.accounts.bind("<FocusOut>", self.paint_cells)
         self.detail = tk.StringVar(master=tab)
-        self.detail_box = ttk.LabelFrame(tab, text="口座の詳細", padding=(8, 4))
-        self.detail_box.pack(fill="x", pady=(4, 10))
+        self.detail_box = ttk.LabelFrame(
+            tab, text="口座の詳細", style="Desk.TLabelframe", padding=(10, 6)
+        )
+        tools = ttk.Frame(self.detail_box, style="Sheet.TFrame")
+        tools.pack(side="bottom", fill="x", pady=(5, 0))
+        ttk.Button(
+            tools, text="閉じる", style="Desk.TButton", command=lambda: self.set_detail(False)
+        ).pack(side="right")
+        self.open_holdings = ttk.Button(
+            tools, text="保有明細を見る  →", style="Primary.Desk.TButton", command=self.go_holdings
+        )
+        self.open_holdings.pack(side="right", padx=8)
         self.detail_text = tk.Text(
             self.detail_box,
             height=4,
@@ -558,6 +583,9 @@ class PlanDashboard:
             state="disabled",
             relief="flat",
             cursor="arrow",
+            font=ui.BODY,
+            foreground=ui.INK,
+            background=ui.WHITE,
             takefocus=True,
         )
         detail_scroll = ttk.Scrollbar(
@@ -570,12 +598,42 @@ class PlanDashboard:
             self.detail_text.tag_configure(tag, foreground=colour)
         self.detail.trace_add("write", lambda *_: self.render_account_detail())
 
-        rec = ttk.LabelFrame(tab, text="夜間処理の確認・復旧", padding=(10, 6))
-        rec.pack(fill="both", expand=True)
+        self.panel_buttons = ttk.Frame(tab, style="Desk.TFrame")
+        self.panel_buttons.pack(fill="x", pady=(12, 0))
+        self.panel_buttons.columnconfigure((0, 1), weight=1, uniform="cards")
+        self.toggles = {}
+        for index, name in enumerate(("morning", "night")):
+            b = tk.Button(
+                self.panel_buttons,
+                bg=ui.WHITE,
+                fg=ui.INK,
+                font=ui.BOLD,
+                relief="flat",
+                bd=0,
+                padx=14,
+                pady=11,
+                cursor="hand2",
+                activebackground=ui.TINT,
+                activeforeground=ui.TEAL,
+                command=lambda name=name: self.toggle_panel(name),
+            )
+            b.grid(row=0, column=index, sticky="ew", padx=(0, 6) if index == 0 else (6, 0))
+            self.toggles[name] = b
+        morning_box = ttk.Frame(tab, style="Sheet.TFrame", padding=12)
+        for var in (self.morning_label, self.plan_proof):
+            ttk.Label(
+                morning_box, textvariable=var, style="Sheet.TLabel", justify="left", wraplength=720
+            ).pack(anchor="w", pady=4)
+        rec = ttk.Frame(tab, style="Sheet.TFrame", padding=12)
+        self.panels = {"morning": morning_box, "night": rec}
         self.recovery_label = tk.StringVar(master=tab)
-        ttk.Label(rec, textvariable=self.recovery_label, justify="left", wraplength=805).pack(
-            anchor="w", pady=(0, 6)
-        )
+        ttk.Label(
+            rec,
+            textvariable=self.recovery_label,
+            justify="left",
+            wraplength=720,
+            style="Sheet.TLabel",
+        ).pack(anchor="w", pady=(0, 6))
         self.recovery = self.table(
             rec,
             [
@@ -588,16 +646,27 @@ class PlanDashboard:
             expand=True,
         )
         self.step_detail = tk.StringVar(master=tab)
-        ttk.Label(rec, textvariable=self.step_detail, wraplength=805, justify="left").pack(
-            anchor="w", pady=(3, 0)
-        )
+        ttk.Label(
+            rec, textvariable=self.step_detail, wraplength=720, justify="left", style="Sheet.TLabel"
+        ).pack(anchor="w", pady=(3, 0))
         self.recovery.bind("<<TreeviewSelect>>", lambda _e: self.show_step())
+        self.footer = ttk.Frame(tab, style="Desk.TFrame")
+        self.footer.pack(fill="x", pady=(10, 0))
+        for var in (self.schedule_label, self.saved_label):
+            ttk.Label(
+                self.footer,
+                textvariable=var,
+                style="Sub.Desk.TLabel",
+                wraplength=735,
+                justify="left",
+            ).pack(anchor="w", pady=2)
         self.add_holdings(notebook)
+        self.wheel = notebook.winfo_toplevel().bind("<MouseWheel>", self.scroll_page, add=True)
         self.timer = tab.after_idle(self.on_startup)
         tab.bind("<Destroy>", self.on_destroy, add=True)
 
     @staticmethod
-    def table(parent, fields, height, expand=False):
+    def table(parent, fields, height, expand=False, scrollable=True):
         from tkinter import ttk
 
         wrapper = ttk.Frame(parent)
@@ -606,21 +675,30 @@ class PlanDashboard:
             wrapper,
             columns=[f[0] for f in fields],
             show="headings",
+            style="Desk.Treeview",
             height=height,
             selectmode="browse",
         )
-        scroll = ttk.Scrollbar(wrapper, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scroll.set)
+        right = {
+            "nav",
+            "net",
+            "hold",
+            "mark",
+            "entry",
+            "shares",
+            "entry_price",
+            "current_price",
+            "price_date",
+        }
         for key, name, width in fields:
-            tree.heading(key, text=name)
-            tree.column(
-                key,
-                width=width,
-                minwidth=min(width, 50),
-                anchor="e" if key in {"nav", "net", "hold"} else "w",
-            )
+            anchor = "e" if key in right else "w"
+            tree.heading(key, text=name, anchor=anchor)
+            tree.column(key, width=width, minwidth=min(width, 50), anchor=anchor)
         tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        if scrollable:
+            scroll = ttk.Scrollbar(wrapper, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right", fill="y")
         return tree
 
     @staticmethod
@@ -642,11 +720,17 @@ class PlanDashboard:
         import tkinter as tk
         from tkinter import ttk
 
-        tab = ttk.Frame(notebook, padding=(20, 12))
+        self.holdings_tab = tab = ttk.Frame(notebook, padding=(18, 15), style="Desk.TFrame")
         notebook.add(tab, text="保有銘柄")
-        header = ttk.Frame(tab)
+        header = ttk.Frame(tab, style="Desk.TFrame")
         header.pack(fill="x")
-        ttk.Label(header, text="フォワードテストの保有銘柄", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="保有銘柄", style="Desk.TLabel", font=ui.TITLE).pack(side="left")
+        ttk.Label(header, text="保存済み日足の最新終値", style="Sub.Desk.TLabel").pack(
+            side="left", padx=12
+        )
+        ttk.Button(
+            header, text="← 口座一覧", command=self.back_to_accounts, style="Desk.TButton"
+        ).pack(side="right", padx=(8, 0))
         self.market_window = None
 
         def open_monitor():
@@ -658,64 +742,146 @@ class PlanDashboard:
             self.market_window.deiconify()
             self.market_window.lift()
 
-        ttk.Button(header, text="日中の保有モニターを開く", command=open_monitor).pack(side="right")
+        ttk.Button(
+            header,
+            text="日中の保有モニターを開く",
+            command=open_monitor,
+            style="Primary.Desk.TButton",
+        ).pack(side="right")
+        self.filter_bar = ttk.Frame(tab, style="Desk.TFrame")
+        self.filter_bar.pack(fill="x", pady=(12, 0))
+        self.filter_buttons = {}
+        self.holding_filter = None
+        self.holding_info = tk.StringVar(master=tab)
+        self.holding_rows = {}
+        self.holding_names = {}
         self.holdings_status = tk.StringVar(master=tab)
-        ttk.Label(tab, textvariable=self.holdings_status, wraplength=800, justify="left").pack(
-            anchor="w", pady=(8, 10)
-        )
+        ttk.Label(
+            tab,
+            textvariable=self.holdings_status,
+            wraplength=730,
+            justify="left",
+            style="Desk.TLabel",
+        ).pack(anchor="w", pady=(8, 10))
         self.holdings = self.table(
             tab,
             [
-                ("plan", "口座", 50),
-                ("code", "コード", 65),
-                ("name", "銘柄名", 260),
-                ("shares", "株数", 65),
-                ("entry_price", "取得価格（円）", 110),
-                ("current_price", "現在価格（円）", 110),
-                ("net", "評価損益・率", 205),
-                ("price_date", "終値の日付", 105),
+                ("plan", "口座", 100),
+                ("code", "コード", 54),
+                ("name", "銘柄名", 146),
+                ("shares", "株数", 57),
+                ("entry_price", "取得単価（円）", 104),
+                ("current_price", "保存終値（円）", 104),
+                ("net", "評価損益・率", 196),
+                ("price_date", "終値日", 92),
                 ("entry_date", "取得日", 105),
                 ("note", "備考", 220),
             ],
-            height=12,
+            height=4,
             expand=True,
         )
         self.profit_colours(self.holdings)
-        for key in self.holdings["columns"]:
-            self.holdings.column(key, stretch=False)
-        for key in ("shares", "entry_price", "current_price", "net"):
-            self.holdings.column(key, anchor="e")
-        scroll = ttk.Scrollbar(tab, orient="horizontal", command=self.holdings.xview)
-        scroll.pack(fill="x")
-        self.holdings.configure(xscrollcommand=scroll.set)
+        for col in self.holdings["columns"]:
+            width = self.holdings.column(col, "width")
+            self.holdings.column(col, minwidth=width - 6)
+        self.fit_holdings()
+        self.holdings.bind("<<TreeviewSelect>>", self.show_holding)
+        self.holdings.bind("<Configure>", self.fit_holdings)
         ttk.Label(
             tab,
-            text="現在価格は保存済み日足の最新終値です。終値の日付を確認してください。\n"
-            "評価損益・率は購入時費用込みの取得総額が基準です。売却前のため売却費用は含みません。\n"
-            "プラスは赤、マイナスは青、ゼロ・未確認は通常色です。分割・併合は備考に表示します。",
-            wraplength=800,
+            textvariable=self.holding_info,
+            style="Sheet.TLabel",
+            padding=10,
+            wraplength=715,
             justify="left",
-        ).pack(anchor="w", pady=(10, 0))
+        ).pack(fill="x", pady=(8, 0))
+        ttk.Label(
+            tab,
+            style="Sub.Desk.TLabel",
+            text="行を選ぶと口座・取得日・備考を表示します。評価損益は購入費用込みで、売却費用は含みません。",
+            wraplength=735,
+            justify="left",
+        ).pack(anchor="w", pady=(8, 0))
         self.holdings_reader = HoldingsReader(self.project)
         self.last_holdings = None
 
     def refresh_holdings(self, plans, now):
         data = self.holdings_reader.read(plans, now)
-        if data == self.last_holdings:
+        keys = tuple(ordered_accounts(plans))
+        changed = (None, *keys) != tuple(self.filter_buttons)
+        if changed:
+            self.build_filters(keys)
+        if not changed and data == self.last_holdings:
             return
         self.last_holdings = data
-        self.holdings_status.set(data["status"] + ("\n" + data["issue"] if data["issue"] else ""))
-        if self.holdings.get_children():
-            self.holdings.delete(*self.holdings.get_children())
-        for row in data["rows"]:
+        self.draw_holdings(plans)
+
+    def build_filters(self, keys):
+        from tkinter import ttk
+
+        for button in self.filter_buttons.values():
+            button.destroy()
+        self.filter_buttons.clear()
+        if self.holding_filter not in keys:
+            self.holding_filter = None
+        for index, key in enumerate((None, *keys)):
+            title = ui.short_name(key) if key else "全口座"
+            button = ttk.Button(
+                self.filter_bar, text=title, width=-6, command=lambda k=key: self.filter_holdings(k)
+            )
+            button.grid(column=index % 5, row=index // 5, padx=(0, 6), pady=2)
+            self.filter_buttons[key] = button
+
+    def filter_holdings(self, key):
+        self.holding_filter = key
+        self.draw_holdings(self.plans)
+
+    def go_holdings(self):
+        selected = self.accounts.selection()
+        if selected:
+            self.filter_holdings(selected[0])
+            self.notebook.select(self.holdings_tab)
+
+    def back_to_accounts(self):
+        self.notebook.select(self.status_tab)
+        if self.holding_filter in self.plans:
+            self.choose_account(self.holding_filter)
+
+    def draw_holdings(self, plans):
+        data = self.last_holdings
+        if data is None:
+            return
+        key = self.holding_filter
+        for k, button in self.filter_buttons.items():
+            button.configure(style="Primary.Desk.TButton" if k == key else "Desk.TButton")
+        rows = [r for r in data["rows"] if key is None or r["plan"] == key]
+        self.holding_names = {k: p.get("display_name", k) for k, p in plans.items()}
+        status = data["status"]
+        if key is not None:
+            name = self.holding_names.get(key, key)
+            status = next((s for s in status.split("　　") if s.startswith(name + "：")), "")
+            if not status:
+                status = f"{name}　{len(rows)}件" if rows else f"{name}　保有明細は未確認です"
+        self.holdings_status.set(status + ("\n" + data["issue"] if data["issue"] else ""))
+        tree = self.holdings
+        self.fit_holdings()
+        selected = tree.selection()
+        remembered = self.holding_rows.get(selected[0]) if selected else None
+        if tree.get_children():
+            tree.delete(*tree.get_children())
+        self.holding_rows.clear()
+        active = None
+        for row in rows:
             code = row["code"]
             display_code = code[:-1] if len(code) == 5 and code.endswith("0") else code
-            self.holdings.insert(
+            item = self.holdings.insert(
                 "",
                 "end",
                 tags=(profit_tag(row.get("net")),),
                 values=(
-                    plans.get(row["plan"], {}).get("display_name", row["plan"]),
+                    ui.short_name(row["plan"])
+                    if row["plan"] in ui.NAMES
+                    else plans.get(row["plan"], {}).get("display_name", row["plan"]),
                     display_code,
                     row["name"],
                     share_price(row["shares"]),
@@ -727,11 +893,49 @@ class PlanDashboard:
                     row["note"],
                 ),
             )
+            identity = (row["plan"], row["code"], row["entry_date"])
+            self.holding_rows[item] = identity
+            if identity == remembered:
+                active = item
+        if rows:
+            target = active or tree.get_children()[0]
+            tree.selection_set(target)
+            tree.focus(target)
+            tree.see(target)
+        self.show_holding()
+
+    def fit_holdings(self, _event=None):
+        tree = self.holdings
+        columns = ["code", "name", "shares", "entry_price", "current_price", "net", "price_date"]
+        if self.holding_filter is None:
+            columns.insert(0, "plan")
+            if tree.winfo_width() < 870:
+                columns.remove("entry_price")
+        if tuple(columns) != tree["displaycolumns"]:
+            tree.configure(displaycolumns=columns)
+
+    def show_holding(self, _event=None):
+        selected = self.holdings.selection()
+        if not selected:
+            self.holding_info.set(
+                "表示する明細はありません。口座ごとの確認状況は上欄に表示しています。"
+            )
+            return
+        row = self.holdings.item(selected[0], "values")
+        key = self.holding_rows[selected[0]][0]
+        name = self.holding_names.get(key, row[0])
+        self.holding_info.set(
+            f"{name}　 {row[1]}  {row[2]}　 {row[3]}株　 取得日 {row[8]}\n"
+            f"取得単価 {row[4]}　　保存終値 {row[5]}（{row[7]}）　　評価損益 {row[6]}"
+            + (f"\n備考　{row[9]}" if row[9] else "")
+        )
 
     def on_destroy(self, event):
-        if event.widget == self.frame and self.timer:
-            self.frame.after_cancel(self.timer)
-            self.timer = None
+        if event.widget == self.frame:
+            self.frame.winfo_toplevel().unbind("<MouseWheel>", self.wheel)
+            if self.timer:
+                self.frame.after_cancel(self.timer)
+                self.timer = None
 
     def on_startup(self):
         # Opening the tool starts the configured paper programs at any hour.
@@ -951,9 +1155,12 @@ class PlanDashboard:
                 self.accounts.move(key, "", index)
             else:
                 self.accounts.insert("", index, iid=key, values=row, tags=tags)
-        self.accounts.configure(height=min(5, max(2, len(self.plans))))
+        rows = max(2, len(self.plans))
+        self.accounts.configure(height=rows if self.cells else min(5, rows))
         if not self.accounts.selection() and self.accounts.get_children():
-            self.accounts.selection_set(self.accounts.get_children()[0])
+            first = self.accounts.get_children()[0]
+            self.accounts.selection_set(first)
+            self.accounts.focus(first)
         self.show_account()
         target = rec.get("target") or "—"
         when = clock_label(rec.get("checked_at") or rec.get("started_at"))
@@ -1005,8 +1212,159 @@ class PlanDashboard:
             else:
                 self.recovery.insert("", "end", iid=key, values=fields)
         self.show_step()
+        self.night_summary = title
+        self.stamp.configure(
+            text="最終確認　" + (summary_issue or clock_label(summary.get("checked_at")))
+        )
+        self.update_overview()
+
+    def scroll_page(self, event):
+        if self.notebook.select() != str(self.status_tab):
+            return
+        if event.widget in (self.detail_text, self.recovery):
+            return
+        if self.canvas.yview() != (0.0, 1.0):
+            self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+    def account_selected(self, _event):
+        self.show_account()
+        self.paint_cells()
+
+    def paint_cells(self, _event=None):
+        if self.cells:
+            selected = self.accounts.selection()
+            self.cells.opened = selected[0] if self.detail_open and selected else None
+            self.cells.warnings = set(self.warnings)
+            self.cells.queue_paint()
+
+    def update_overview(self):
+        self.warnings.clear()
+        for key in self.accounts.get_children():
+            plan = self.plans[key]
+            state = self.accounts.set(key, "state")
+            if (
+                plan.get("alerts")
+                or display_status(plan)
+                in {
+                    "operator_stop",
+                    "calendar_unconfirmed",
+                    "blocked",
+                    "needs_review",
+                    "error",
+                    "missed_preopen",
+                    "stopped_preopen",
+                    "stopped",
+                    "missing_native_decision",
+                }
+                or state.startswith("DD")
+            ):
+                reason = "／".join(plan.get("alerts") or []) or plan.get("issue") or state
+                self.warnings[key] = f"{ui.short_name(key)}　{reason}"
+        count = len(self.warnings)
+        if count:
+            msg = f"◆  要確認 {count}口座　　" + "　／　".join(self.warnings.values()) + "　 ›"
+            bg, fg = ui.CREAM, ui.WARN
+        else:
+            msg = "口座を選ぶと詳細が開きます。列の見出しで確認する項目を切り替えられます。"
+            bg, fg = ui.TINT, ui.TEAL
+            if not self.plans:
+                msg = "口座の集計記録を待っています。　" + self.checked.get()
+                bg, fg = ui.CREAM, ui.WARN
+        self.banner.configure(
+            text=msg,
+            bg=bg,
+            fg=fg,
+            activebackground=bg,
+            activeforeground=fg,
+            state="normal" if count else "disabled",
+            disabledforeground=fg,
+            cursor="hand2" if count else "arrow",
+        )
+        self.paint_cells()
+        self.update_panels()
+
+    def open_warning(self):
+        if self.warnings:
+            keys = list(self.warnings)
+            selected = self.accounts.selection()
+            current = selected[0] if selected and self.detail_open else None
+            index = (keys.index(current) + 1) % len(keys) if current in keys else 0
+            self.choose_account(keys[index])
+
+    def update_panels(self):
+        evidence = self.morning.get("plans", {})
+        recorded = sum(
+            p.get("state") == "recorded"
+            for k, p in evidence.items()
+            if k in self.plans and isinstance(p, dict)
+        )
+        summary = (
+            f"記録 {recorded} / {len(self.plans)} 口座"
+            if self.e_only and self.plans
+            else "判定根拠を表示"
+        )
+        for name, text in (
+            ("morning", f"08:15の判定　　 {summary}"),
+            ("night", f"夜間処理　　 {self.night_summary}"),
+        ):
+            active = self.open_panel == name
+            self.toggles[name].configure(
+                text=text + ("　⌃" if active else "　⌄"),
+                bg=ui.TINT if active else ui.WHITE,
+                fg=ui.TEAL if active else ui.INK,
+                wraplength=330,
+            )
+
+    def toggle_panel(self, name):
+        if self.open_panel:
+            self.panels[self.open_panel].pack_forget()
+        self.open_panel = name if name != self.open_panel else None
+        if self.open_panel:
+            self.panels[name].pack(fill="x", before=self.footer, pady=(6, 0))
+            self.frame.update_idletasks()
+            self.canvas.yview_moveto(
+                self.panel_buttons.winfo_y() / max(1, self.frame.winfo_height())
+            )
+        else:
+            self.canvas.yview_moveto(0)
+        self.update_panels()
+
+    def click_account(self, event):
+        key = self.accounts.identify_row(event.y)
+        if key and self.accounts.identify_region(event.x, event.y) == "cell":
+            self.toggle_account(key)
+            return "break"
+
+    def toggle_selected(self, _event):
+        keys = self.accounts.selection()
+        if keys:
+            self.toggle_account(keys[0])
+        return "break"
+
+    def toggle_account(self, key):
+        if self.detail_open and self.accounts.selection() == (key,):
+            self.set_detail(False)
+        else:
+            self.choose_account(key)
+
+    def choose_account(self, key):
+        self.accounts.focus_set()
+        self.accounts.focus(key)
+        self.accounts.selection_set(key)
+        self.accounts.see(key)
+        self.select_account_field("plan")
+
+    def set_detail(self, opened):
+        self.detail_open = opened
+        if opened:
+            self.detail_box.pack(fill="x", before=self.panel_buttons, pady=(8, 0))
+        else:
+            self.detail_box.pack_forget()
+            self.accounts.focus_set()
+        self.paint_cells()
 
     def select_account_field(self, field):
+        self.set_detail(True)
         self.account_field = field
         self.show_account()
         self.detail_text.yview_moveto(0)
@@ -1016,8 +1374,8 @@ class PlanDashboard:
         self.detail_text.delete("1.0", "end")
         self.detail_text.insert("1.0", self.detail.get())
         for index, line in enumerate(self.detail.get().splitlines(), 1):
-            if line.startswith("評価損益　"):
-                value = line.removeprefix("評価損益　")
+            if line.startswith(("評価損益　", "出金込み評価損益　")):
+                value = line.split("　", 1)[1]
                 tag = (
                     "gain"
                     if value.startswith("+")
@@ -1039,6 +1397,7 @@ class PlanDashboard:
             label = self.plans[key].get("display_name", key + "プラン")
             self.detail_box.configure(text=f"{self.accounts.heading(field, 'text')} — {label}")
             value = self.account_detail(key, field)
+        self.open_holdings.configure(state="normal" if chosen else "disabled")
         if self.detail.get() != value:
             self.detail.set(value)
 

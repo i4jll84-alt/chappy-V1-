@@ -350,20 +350,19 @@ class Launcher:
         style = ttk.Style(window)
         style.theme_use("clam")
         style.configure("TButton", padding=(12, 8))
-        style.configure("Title.TLabel", font=("Yu Gothic UI", 20, "bold"))
+        from trading_system import desktop_style as ui
         from trading_system.plan_dashboard import PlanDashboard
 
-        notebook = ttk.Notebook(window)
-        notebook.pack(fill="both", expand=True)
+        notebook = ui.notebook(window)
         self.plan_dashboard = PlanDashboard(notebook, project, lock_active)
         broker_tab = ttk.Frame(notebook)
         notebook.add(broker_tab, text="証券会社・データ取得")
-        canvas = tk.Canvas(broker_tab, highlightthickness=0)
+        canvas = tk.Canvas(broker_tab, highlightthickness=0, background=ui.PAGE)
         scroll = ttk.Scrollbar(broker_tab, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
-        frame = ttk.Frame(canvas, padding=(24, 12))
+        frame = ttk.Frame(canvas, padding=(20, 16), style="Desk.TFrame")
         panel_id = canvas.create_window(0, 0, window=frame, anchor="nw")
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(panel_id, width=e.width))
         frame.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -373,12 +372,12 @@ class Launcher:
                 canvas.yview_scroll(-int(event.delta / 120), "units")
 
         window.bind("<MouseWheel>", scroll_brokers, add=True)
-        ttk.Label(frame, text="個別株データ取得", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(frame, text="データ取得", style="Desk.TLabel", font=ui.TITLE).pack(anchor="w")
         ttk.Label(
             frame,
             text="「プログラム開始」で楽天の研究データとプランEの板を取得します。",
         ).pack(anchor="w", pady=(4, 8))
-        preparation = ttk.Frame(frame)
+        preparation = ttk.Frame(frame, style="Desk.TFrame")
         preparation.pack(fill="x", pady=8)
         ttk.Button(
             preparation,
@@ -394,16 +393,17 @@ class Launcher:
             wraplength=740,
             justify="left",
         ).pack(anchor="w", pady=(0, 12))
-        actions = ttk.Frame(frame)
+        actions = ttk.Frame(frame, style="Desk.TFrame")
         actions.pack(fill="x")
         ttk.Button(
             actions,
             text="プログラム開始",
+            style="Primary.Desk.TButton",
             command=self.start_research,
         ).pack(side="left", padx=(0, 10))
         ttk.Button(actions, text="すべての取得を停止", command=self.stop_all).pack(side="left")
         ttk.Button(actions, text="設定", command=self.configure).pack(side="right")
-        other_actions = ttk.Frame(frame)
+        other_actions = ttk.Frame(frame, style="Desk.TFrame")
         other_actions.pack(fill="x", pady=(8, 0))
         evening = ttk.LabelFrame(other_actions, text="夜の作業（16:30以降）", padding=(8, 4))
         evening.pack(side="left", fill="both", expand=True, padx=(0, 8))
@@ -414,18 +414,20 @@ class Launcher:
         ttk.Button(diagnostics, text="接続を確認（トヨタ1銘柄）", command=self.start).pack(
             side="left", padx=(0, 10)
         )
-        status_frame = ttk.LabelFrame(frame, text="稼働状態", padding=12)
-        status_frame.pack(fill="x", pady=10)
+        status_frame = ttk.LabelFrame(frame, text="稼働状態", padding=12, style="Desk.TLabelframe")
+        status_frame.pack(fill="x", pady=(12, 8), before=preparation)
         self.status = {broker: tk.StringVar() for broker in CAPTURES}
         for broker in (*RESEARCH.values(), *BROKERS):
-            ttk.Label(status_frame, textvariable=self.status[broker], wraplength=710).pack(
-                anchor="w", pady=2
-            )
-        daily_row = ttk.Frame(status_frame)
+            ttk.Label(
+                status_frame, textvariable=self.status[broker], wraplength=710, style="Sheet.TLabel"
+            ).pack(anchor="w", pady=2)
+        daily_row = ttk.Frame(status_frame, style="Sheet.TFrame")
         daily_row.pack(anchor="w", pady=2)
-        ttk.Label(daily_row, text="夜の当日分保存：").pack(side="left")
+        ttk.Label(daily_row, text="夜の当日分保存：", style="Sheet.TLabel").pack(side="left")
         self.daily_status = tk.StringVar(value="待機中")
-        ttk.Label(daily_row, textvariable=self.daily_status, wraplength=540).pack(side="left")
+        ttk.Label(
+            daily_row, textvariable=self.daily_status, wraplength=540, style="Sheet.TLabel"
+        ).pack(side="left")
         ttk.Label(
             frame,
             text=(
@@ -442,6 +444,17 @@ class Launcher:
         ttk.Label(frame, textvariable=self.message, foreground="#7A233B", wraplength=740).pack(
             anchor="w", pady=(12, 0)
         )
+        for child in frame.winfo_children():
+            if isinstance(child, ttk.Label) and not child.cget("style"):
+                child.configure(style="Desk.TLabel")
+        for group in (evening, diagnostics):
+            group.configure(style="Desk.TLabelframe")
+        for row in (actions, preparation, evening, diagnostics):
+            for button in row.winfo_children():
+                if isinstance(button, ttk.Label):
+                    button.configure(style="Sheet.TLabel")
+                if isinstance(button, ttk.Button) and not button.cget("style"):
+                    button.configure(style="Desk.TButton")
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
 
