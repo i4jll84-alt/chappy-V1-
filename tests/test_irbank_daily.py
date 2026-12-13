@@ -41,7 +41,8 @@ def prepare(tmp_path, total=10000):
 def record(root, day, count, kind="data"):
     with closing(sqlite3.connect(root / "requests.sqlite")) as db, db:
         db.executemany(
-            "INSERT INTO requests(day,started,kind) VALUES(?,?,?)", [(day, "fixture", kind)] * count
+            "INSERT INTO requests(day,started,kind) VALUES(?,?,?)",
+            [(day, "fixture", kind)] * count,
         )
 
 
@@ -99,7 +100,10 @@ def test_contract_revision_waits_for_both_existing_writers(tmp_path):
     revised = json.loads(before)
     revised["scope"] = "updated archive"
     pending = root / "acquisition-policy.pending.json"
-    jsf.save(pending, {"replaces_sha256": hashlib.sha256(before).hexdigest(), "policy": revised})
+    jsf.save(
+        pending,
+        {"replaces_sha256": hashlib.sha256(before).hexdigest(), "policy": revised},
+    )
     for lock in ("daily-dispatch", "dispatch"):
         with daily.single_writer(root / lock):
             assert not daily.activate_pending_policy(root)
@@ -165,12 +169,70 @@ def test_error_is_not_retried_as_a_fresh_daily_allowance(tmp_path, monkeypatch):
     prepare(tmp_path)
     monkeypatch.setattr(jsf, "now", stamp)
     blocked = Mock(
-        return_value={"state": "stopped", "reason": "repeated_429", "requests_this_run": 4}
+        return_value={
+            "state": "stopped",
+            "reason": "repeated_429",
+            "requests_this_run": 4,
+        }
     )
     monkeypatch.setattr(jsf, "run", blocked)
     result = daily.run(tmp_path)
     assert result["state"] == "needs_attention" and result["reason"] == "repeated_429"
     blocked.assert_called_once()
+
+
+def test_fixed_history_reused_on_resume_and_invalidated_by_archive_change(tmp_path, monkeypatch):
+    root = prepare(tmp_path)
+    monkeypatch.setattr(jsf, "now", stamp)
+    monkeypatch.setattr(daily, "safe_check", lambda project: {})
+    raw = root / "raw/7203/2021-11-19/response.json"
+    raw.parent.mkdir(parents=True)
+    raw.write_text("saved response")
+    fixed = Mock(return_value={"state": "complete", "remaining": 0, "requests_this_run": 0})
+    monkeypatch.setattr(jsf, "run", fixed)
+    assert daily.run(tmp_path)["state"] == "archive_complete"
+    assert fixed.call_count == 2
+    next_day = stamp("2026-11-24T00:01:00+09:00")
+    monkeypatch.setattr(jsf, "now", lambda: next_day)
+    resumed = daily.run(tmp_path)
+    assert [r["phase"] for r in resumed["batches"] if r.get("reused_completion")] == [
+        "first5",
+        "history",
+    ]
+    assert fixed.call_count == 2
+    raw.unlink()
+    assert daily.run(tmp_path)["state"] == "archive_complete"
+    assert fixed.call_count == 4
+
+
+def test_scheduled_day_groups_usage_probes_and_refreshes_near_provider_limit(tmp_path):
+    root = prepare(tmp_path)
+    usage = []
+    data = []
+    external_used = 0
+
+    def serve(request):
+        if request.url.path.endswith("/usage"):
+            used = len(data) + external_used
+            usage.append(used)
+            return httpx.Response(200, json={"limit": 1000, "used": used, "remaining": 1000 - used})
+        data.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    c = jsf.Client(root, "fixture", transport=httpx.MockTransport(serve), pause=Mock(), tick=stamp)
+    try:
+        for _ in range(21):
+            c.get_resource("securities")
+        assert usage == [0, 20]
+        external_used = 978
+        c.refresh_usage()
+        c.get_resource("securities")
+        with pytest.raises(jsf.Halt, match="remote_daily_headroom"):
+            c.get_resource("securities")
+        assert usage == [0, 20, 999, 999, 1000]
+        assert daily.inspect(root, stamp())["daily_data_attempts"] == 22
+    finally:
+        c.close()
 
 
 def test_authorized_disclosures_follow_required_jsf_and_precede_legacy_extras(
@@ -188,7 +250,10 @@ def test_authorized_disclosures_follow_required_jsf_and_precede_legacy_extras(
     policy = json.loads(path.read_bytes())
     policy.update(
         prioritize_full_jsf_history=True,
-        supplementary_acquisition={"enabled": True, "authorized_at": stamp().isoformat()},
+        supplementary_acquisition={
+            "enabled": True,
+            "authorized_at": stamp().isoformat(),
+        },
         disclosures_acquisition={"enabled": True, "authorized_at": stamp().isoformat()},
     )
     jsf.save(path, policy)
@@ -292,7 +357,11 @@ def test_client_refuses_new_day_and_expired_trial_before_network(tmp_path):
     root = prepare(tmp_path)
     transport = Mock(side_effect=AssertionError("unexpected network"))
     c = jsf.Client(
-        root, "fixture", transport=httpx.MockTransport(transport), pause=Mock(), tick=stamp
+        root,
+        "fixture",
+        transport=httpx.MockTransport(transport),
+        pause=Mock(),
+        tick=stamp,
     )
     try:
         c.tick = lambda: stamp("2026-11-24T00:00:00+09:00")
@@ -347,7 +416,8 @@ def test_scheduled_client_uses_last_slot_and_usage_never_consumes_data_quota(tmp
     def serve(request):
         if request.url.path.endswith("/usage"):
             return httpx.Response(
-                200, json={"limit": limit, "used": used[0], "remaining": limit - used[0]}
+                200,
+                json={"limit": limit, "used": used[0], "remaining": limit - used[0]},
             )
         used[0] += 1
         return httpx.Response(200, json={})

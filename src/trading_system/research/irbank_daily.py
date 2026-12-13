@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import os
+import re
 import sqlite3
 from contextlib import closing, redirect_stdout
 from datetime import date, datetime, timedelta
@@ -13,6 +15,67 @@ from trading_system.brokers.locking import single_writer
 
 from . import irbank_jsf as jsf
 from .irbank_first5 import safe_check
+
+FIXED_JSF_PHASES = {"history", "first5_required", "history_required", "first5"}
+
+
+def fixed_history_key(root, phases, policy_sha):
+    """Identify the validated fixed inputs and on-disk archive without decoding pages."""
+    digest = hashlib.sha256(policy_sha.encode())
+    digest.update(json.dumps(phases).encode())
+    for name in ("universe.json", "technical-candidates.json"):
+        path = root / name
+        if path.exists():
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+            digest.update(path.with_suffix(".sha256").read_bytes())
+    for name in (
+        "irbank_daily",
+        "irbank_jsf",
+        "irbank_priority",
+        "irbank_required",
+        "irbank_universe",
+    ):
+        digest.update(Path(__file__).with_name(name + ".py").read_bytes())
+
+    def add_file(entry, name):
+        info = entry.stat(follow_symlinks=False)
+        digest.update(json.dumps((name, info.st_size, info.st_mtime_ns, info.st_ctime_ns)).encode())
+
+    def add_tree(path, prefix):
+        with os.scandir(path) as entries:
+            for entry in sorted(entries, key=lambda item: item.name):
+                name = prefix + "/" + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    add_tree(Path(entry.path), name)
+                elif entry.name.endswith(".json"):
+                    add_file(entry, name)
+
+    with os.scandir(root) as entries:
+        for entry in sorted(entries, key=lambda item: item.name):
+            if re.fullmatch(r"[0-9A-Z]{4}\.json", entry.name):
+                add_file(entry, entry.name)
+    for tree in [
+        root / "raw",
+        *(root / "state" / p.replace("_required", "-required") for p in phases),
+    ]:
+        if tree.is_dir():
+            add_tree(tree, tree.relative_to(root).as_posix())
+    return digest.hexdigest()
+
+
+def verified_history_batches(root, path, phases, policy_sha):
+    try:
+        checkpoint = json.loads(path.read_bytes())
+        batches = checkpoint["batches"]
+        if (
+            [row["phase"] for row in batches] == phases
+            and all(row["state"] == "complete" and row["remaining"] == 0 for row in batches)
+            and checkpoint["key"] == fixed_history_key(root, phases, policy_sha)
+        ):
+            return [dict(row, requests_this_run=0, reused_completion=True) for row in batches]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return []
 
 
 def activate_pending_policy(root):
@@ -36,7 +99,8 @@ def activate_pending_policy(root):
                 total_ceiling(policy)
                 with closing(
                     sqlite3.connect(
-                        (root / "requests.sqlite").resolve().as_uri() + "?mode=ro", uri=True
+                        (root / "requests.sqlite").resolve().as_uri() + "?mode=ro",
+                        uri=True,
                     )
                 ) as db:
                     data_totals(policy, db)
@@ -222,6 +286,13 @@ def run(project):
                 "weekly",
                 "shareholders",
             ]
+        fixed_start = 0
+        fixed_end = fixed_start
+        while fixed_end < len(phases) and phases[fixed_end] in FIXED_JSF_PHASES:
+            fixed_end += 1
+        fixed_phases = phases[fixed_start:fixed_end]
+        checkpoint = root / "fixed-jsf-completion.json"
+        policy_sha = first["policy_sha256"]
         phase_index = 0
         phase = phases[phase_index]
         # Each data attempt can need its own usage read, plus a final usage read.
@@ -234,6 +305,17 @@ def run(project):
             if current["date"] != day:
                 report.update(state="day_changed", reason="resume_on_next_scheduled_run")
                 break
+            if phase_index == fixed_start and fixed_phases:
+                with single_writer(root / "dispatch"):
+                    saved = verified_history_batches(root, checkpoint, fixed_phases, policy_sha)
+                if saved:
+                    report["batches"].extend(saved)
+                    phase_index = fixed_end
+                    if phase_index == len(phases):
+                        report["state"] = "archive_complete"
+                        break
+                    phase = phases[phase_index]
+                    continue
             with (folder / (stamp + ".stdout.log")).open("a", encoding="utf-8") as log:
                 with redirect_stdout(log):
                     if phase in ("supply_inventory", "layer_share_gaps"):
@@ -251,6 +333,21 @@ def run(project):
                 jsf.save(root / "disclosures/quota-outlook.json", outlook)
             reason = batch.get("reason")
             if batch["state"] == "complete":
+                if phase_index == fixed_end - 1 and fixed_phases:
+                    fixed_batches = [
+                        row
+                        for row in report["batches"]
+                        if row["phase"] in fixed_phases and row["state"] == "complete"
+                    ]
+                    if all(row.get("remaining") == 0 for row in fixed_batches):
+                        with single_writer(root / "dispatch"):
+                            jsf.save(
+                                checkpoint,
+                                {
+                                    "key": fixed_history_key(root, fixed_phases, policy_sha),
+                                    "batches": fixed_batches,
+                                },
+                            )
                 if phase_index + 1 < len(phases):
                     phase_index += 1
                     phase = phases[phase_index]

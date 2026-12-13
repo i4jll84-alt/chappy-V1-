@@ -101,7 +101,7 @@ def test_repeated_429_stops_without_a_third_data_attempt(tmp_path):
     try:
         with pytest.raises(m.Halt, match="repeated_429"):
             c.get("7203", "2023-10-31")
-        assert len(calls) == 3
+        assert [path.endswith("/usage") for path in calls] == [True, False, True, False]
     finally:
         c.close()
 
@@ -339,7 +339,7 @@ def test_authorized_remaining_96_excludes_free_usage_but_stops_at_1000(tmp_path)
             assert c.get("7203", "2021-11-19").status_code == 200
         assert usage["used"] == 1000
         assert sum(not path.endswith("/usage") for path in calls) == 96
-        assert c.sent == 192  # Each extra data attempt gets a fresh, uncharged usage check.
+        assert c.sent == 120  # 96 data requests, with 24 usage checks including the last 20.
         with pytest.raises(m.Halt, match="remote_daily_headroom"):
             c.get("7203", "2021-11-19")
         assert usage["used"] == 1000

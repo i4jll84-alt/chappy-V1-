@@ -19,6 +19,7 @@ from trading_system.storage.store import atomic_write
 from .irbank_budget import STANDARD_DAILY_LIMIT, scheduled_daily_cap
 
 HTTP_BATCH_LIMIT = 950
+USAGE_REFRESH_REQUESTS = 20
 JST = ZoneInfo("Asia/Tokyo")
 BASE_URL = "https://api.irbank.net/v1/"
 BALANCES = ("loan_balance", "stock_loan_balance", "net_balance")
@@ -116,7 +117,12 @@ class Archive:
         receipt, body = json.loads(meta.read_bytes()), raw.read_bytes()
         if any(
             receipt.get(k) != v
-            for k, v in {"code": code, "to": end, "period": "1y", "exchange": "XTKS"}.items()
+            for k, v in {
+                "code": code,
+                "to": end,
+                "period": "1y",
+                "exchange": "XTKS",
+            }.items()
         ):
             raise Halt("cached_request_mismatch")
         if hashlib.sha256(body).hexdigest() != receipt["sha256"]:
@@ -343,7 +349,8 @@ class Client:
         except httpx.HTTPError:
             return None
         self.db.execute(
-            "UPDATE requests SET http_status=? WHERE id=?", (response.status_code, cur.lastrowid)
+            "UPDATE requests SET http_status=? WHERE id=?",
+            (response.status_code, cur.lastrowid),
         )
         self.db.commit()
         return response
@@ -361,8 +368,11 @@ class Client:
             raise Halt("inconsistent_usage_response")
         self.quota = data
         self.since_usage = 0
-        self.usage_day = self.tick().date()
-        save(self.root / "last-usage.json", dict(data, checked_at=self.tick().isoformat()))
+        self.usage_day = self.tick().astimezone(JST).date()
+        save(
+            self.root / "last-usage.json",
+            dict(data, checked_at=self.tick().isoformat()),
+        )
 
     def get(self, code, end):
         return self.get_resource(
@@ -371,6 +381,11 @@ class Client:
             code=code,
             end=end,
         )
+
+    def remaining_provider_capacity(self, cap):
+        reserve = 50 if cap is None else 0
+        remote_cap = min(max(STANDARD_DAILY_LIMIT, cap or 0), self.quota["limit"])
+        return remote_cap - self.quota["used"] - self.since_usage - reserve
 
     def get_resource(self, endpoint, params=None, code=None, end=None):
         if not re.fullmatch(
@@ -382,28 +397,23 @@ class Client:
             raise Halt("unsupported_archive_endpoint")
         consecutive_429 = 0
         for attempt in range(4):
-            day = self.tick().astimezone(JST).date().isoformat()
-            extra_cap = self.authorized_daily_cap(day)
+            day = self.tick().astimezone(JST).date()
+            extra_cap = self.authorized_daily_cap(day.isoformat())
             if (
-                extra_cap is not None
-                or self.quota is None
-                or self.usage_day != self.tick().date()
-                or self.since_usage >= 20
+                self.quota is None
+                or self.usage_day != day
+                or self.since_usage >= USAGE_REFRESH_REQUESTS
+                or self.remaining_provider_capacity(extra_cap) <= USAGE_REFRESH_REQUESTS
             ):
                 self.refresh_usage()
-            reserve = 50 if extra_cap is None else 0
-            remote_cap = (
-                min(max(STANDARD_DAILY_LIMIT, extra_cap or 0), self.quota["limit"]) - reserve
-            )
-            if (
-                self.quota["remaining"] - self.since_usage <= reserve
-                or self.quota["used"] + self.since_usage >= remote_cap
-            ):
+            if self.remaining_provider_capacity(extra_cap) <= 0:
                 raise Halt("remote_daily_headroom")
             response = self.send("data", code, end, endpoint=endpoint, params=params)
             if response is not None and response.status_code in (200, 404):
                 return response
             status = response.status_code if response is not None else 0
+            if status == 429:
+                self.quota = None
             if status not in (0, 429) and not 500 <= status <= 599:
                 raise Halt("http_" + str(status))
             consecutive_429 = consecutive_429 + 1 if status == 429 else 0
@@ -555,13 +565,18 @@ def pipeline(project, root, max_requests=950):
     from trading_system.research.irbank_required import run_needed
 
     project, root = Path(project), Path(root)
-    report = {"state": "running", "requests_this_run": 0, "started_at": now().isoformat()}
+    report = {
+        "state": "running",
+        "requests_this_run": 0,
+        "started_at": now().isoformat(),
+    }
     acquisition = run(project, root, max_requests, "audit")
     report["audit_acquisition"] = acquisition
     report["requests_this_run"] += acquisition["requests_this_run"]
     if acquisition["state"] != "complete":
         report.update(
-            state=acquisition["state"], reason=acquisition.get("reason", "audit_incomplete")
+            state=acquisition["state"],
+            reason=acquisition.get("reason", "audit_incomplete"),
         )
     else:
         audit = reconcile(project, root)
