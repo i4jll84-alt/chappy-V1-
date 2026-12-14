@@ -18,8 +18,12 @@ def run(project, broker, *, clock=health.now):
     moment = clock()
     if (project / "data/intraday-health/STOP").exists():
         return "disabled"
-    start = health.walltime(9, 30)
-    if moment.weekday() >= 5 or not start <= moment.time() < health.walltime(15, 30):
+    start = health.walltime(9, 5)
+    if (
+        moment.weekday() >= 5
+        or not start <= moment.time() < health.walltime(15, 25)
+        or health.walltime(11, 30) <= moment.time() < health.walltime(12, 35)
+    ):
         return "outside_checks"
     if not health.calendar_state(project, moment):
         return "market_closed"
@@ -30,6 +34,20 @@ def run(project, broker, *, clock=health.now):
         if not active:
             launcher.main()
         return "desktop_present"
+    if active:
+        # Allow the recorder's verified book recovery to complete before escalating.
+        opening = 900 if moment.hour < 12 else 1230
+        folder = root / "feed-recovery"
+        prefix = f"{moment.date()}-{opening}"
+        for suffix in ("-retry", ""):
+            record = health.read_json(folder / (prefix + suffix + ".json"), {})
+            if record and not record.get("market_update_observed_at"):
+                if (moment - health.stamp(record["at"])).total_seconds() < 180:
+                    return "waiting_for_market_update"
+                break
+        restart = folder / (prefix + "-restart.json")
+        if restart.exists():
+            return "restart_limit_reached"
     settings = health.read_json(project / "data/desktop-launcher/settings.json")
     settings = launcher.validate_settings(settings) if settings else launcher.default_settings()
     source, field = "rakuten", "rakuten_app"
@@ -51,10 +69,21 @@ def run(project, broker, *, clock=health.now):
         )
         if not stale:
             return "collector_already_active"
+        if (
+            "saved_observations_stale" not in current["issues"]
+            and "feed_stalled" in status
+            and status.get("state") == "read"
+            and not (folder / (prefix + "-retry.json")).exists()
+            and (status.get("feed_stalled") or not status.get("streaming_charts"))
+        ):
+            return "waiting_for_book_recovery"
         if moment.time() >= health.walltime(15, 25):
             return "close_auction_restart_deferred"
         from trading_system.capture_control import request_restart
 
+        if (project / "data/intraday-health/STOP").exists():
+            return "disabled"
+        health.save(restart, {"at": moment.isoformat(), "state": "restart_requested"})
         request_restart(root, moment)
         for _ in range(60):
             if not launcher.lock_active(root / "writer.lock"):
@@ -64,7 +93,10 @@ def run(project, broker, *, clock=health.now):
             return "cooperative_restart_pending"
         if (root / "STOP").exists() or (root / "STOP.resuming").exists():
             return "manual_stop"
-        if clock().time() >= health.walltime(15, 30):
+        if (
+            clock().time() >= health.walltime(15, 25)
+            or (project / "data/intraday-health/STOP").exists()
+        ):
             return "outside_checks"
     from trading_system.research.paired_start import main
 

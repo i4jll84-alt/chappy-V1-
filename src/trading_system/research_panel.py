@@ -393,6 +393,47 @@ def close_paired_book(book):
     return closed.returncode == 0
 
 
+def recover_feed(root, watch, book, end, stopped, opener, pending):
+    """At most two attempts per session, also across a cooperative restart."""
+    day, opening = watch.session
+    folder = root / "feed-recovery"
+    receipt = folder / f"{day}-{opening}.json"
+    if receipt.exists():
+        try:
+            previous = json.loads(receipt.read_bytes())
+            if end - datetime.fromisoformat(previous["at"]) < timedelta(seconds=150):
+                return pending
+        except (OSError, ValueError, TypeError, KeyError):
+            return pending
+        receipt = folder / f"{day}-{opening}-retry.json"
+
+    def disabled():
+        return (
+            stopped()
+            or (root / "STOP.resuming").exists()
+            or (root.parent / "intraday-health/STOP").exists()
+        )
+
+    if receipt.exists() or end.astimezone(JST).strftime("%H:%M") >= "15:25" or disabled():
+        return pending
+    record = dict(
+        at=end.isoformat(),
+        last_market_at=watch.last_market.isoformat() if watch.last_market else None,
+        state="requested",
+    )
+    atomic_write(receipt, canonical(record).encode())
+    try:
+        if close_paired_book(book) and not disabled():
+            opener(str(book))
+            record["state"] = "reopened"
+        else:
+            record["state"] = "reopen_not_completed"
+    except (OSError, subprocess.TimeoutExpired):
+        record["state"] = "reopen_failed"
+    atomic_write(receipt, canonical(record).encode())
+    return end, receipt, record
+
+
 def run(
     root,
     requested,
@@ -469,8 +510,17 @@ def run(
                 streamed = set()
                 result = {}
                 watch = FeedWatch()
-                attempted = set()
                 recovery = None
+                prior_status = root / "last-interruption.json"
+                try:
+                    prior = json.loads(prior_status.read_bytes())
+                    unresolved = (
+                        prior.get("date") == str(start_day.date()) and prior.get("pending") is True
+                    )
+                    last_seen = prior.get("last_market_at") if unresolved else None
+                except (OSError, ValueError, AttributeError):
+                    unresolved, last_seen = False, None
+                was_stalled = unresolved
                 while not (reason := stopped()):
                     begin = clock()
                     board_data = capture_board(root.parent.parent, begin, board_feed)
@@ -536,45 +586,50 @@ def run(
                             panel_quote_time(data["items"], end),
                             datetime.fromisoformat(chart) if chart else None,
                         )
-                        result["feed_stalled"] = stalled
-                        if recovery and watch.last_market and watch.last_market > recovery[0]:
-                            _, receipt, record = recovery
-                            record["market_update_observed_at"] = end.isoformat()
-                            atomic_write(receipt, canonical(record).encode())
-                            recovery = None
-                        if stalled:
-                            result["last_feed_market_at"] = (
-                                watch.last_market.isoformat() if watch.last_market else None
-                            )
-                            day, opening = watch.session
-                            receipt = root / "feed-recovery" / f"{day}-{opening}.json"
-                            if (
-                                watch.session not in attempted
-                                and not receipt.exists()
-                                and end.astimezone(JST).strftime("%H:%M") < "15:25"
-                                and not stopped()
-                                and not (root.parent / "intraday-health/STOP").exists()
-                            ):
-                                attempted.add(watch.session)
-                                record = dict(
-                                    at=end.isoformat(),
-                                    last_market_at=result["last_feed_market_at"],
-                                    state="requested",
+                        if watch.session:
+                            if watch.last_market:
+                                last_seen = watch.last_market.isoformat()
+                            if recovery and watch.last_market and watch.last_market > recovery[0]:
+                                _, receipt, record = recovery
+                                record["market_update_observed_at"] = end.isoformat()
+                                atomic_write(receipt, canonical(record).encode())
+                                recovery = None
+                            if stalled:
+                                unresolved = True
+                                recovery = recover_feed(
+                                    root,
+                                    watch,
+                                    book,
+                                    end,
+                                    stopped,
+                                    opener or os.startfile,
+                                    recovery,
                                 )
-                                receipt.parent.mkdir(exist_ok=True)
-                                atomic_write(receipt, canonical(record).encode())
-                                try:
-                                    if close_paired_book(book) and not stopped():
-                                        (opener or os.startfile)(str(book))
-                                        streamed.clear()
-                                        batch_attempts = 0
-                                        record["state"] = "reopened"
-                                    else:
-                                        record["state"] = "reopen_not_completed"
-                                except (OSError, subprocess.TimeoutExpired):
-                                    record["state"] = "reopen_failed"
-                                atomic_write(receipt, canonical(record).encode())
-                                recovery = (end, receipt, record)
+                                if recovery and recovery[0] == end:
+                                    streamed.clear()
+                                    batch_attempts = 0
+                            elif (
+                                watch.last_market
+                                and watch.last_market >= watch.started
+                                and end - watch.last_market < timedelta(seconds=90)
+                            ):
+                                unresolved = False
+                    if paired and not one_pass:
+                        if unresolved != was_stalled:
+                            atomic_write(
+                                prior_status,
+                                canonical(
+                                    dict(
+                                        date=str(start_day.date()),
+                                        pending=unresolved,
+                                        last_market_at=last_seen,
+                                        updated_at=clock().isoformat(),
+                                    )
+                                ).encode(),
+                            )
+                            was_stalled = unresolved
+                        result["feed_stalled"] = unresolved
+                        result["last_feed_market_at"] = last_seen
                     count += 1
                     status(**result, frames=count)
                     if one_pass:

@@ -222,6 +222,10 @@ def research_result(project, requested_ns=0, broker="panel"):
         stamp = at.astimezone(ZoneInfo("Asia/Tokyo"))
         if data["state"] not in {"stopped", "not_started", "failed", "needs_review"}:
             return None
+        if data.get("feed_stalled"):
+            return (
+                f"前回 {stamp:%m/%d %H:%M}：楽天RSSの更新停止。復旧未確認・欠測に注意してください。"
+            )
         guidance = terminal_guidance(data["state"], reason)
         if reason == "close_daily_book_manually":
             return f"前回 {stamp:%m/%d %H:%M}：当日用の研究ブックを閉じてください。"

@@ -58,39 +58,51 @@ def trading_age(value, moment):
     return age
 
 
+SLOTS = (
+    ("08:50",)
+    + tuple(
+        f"{minute // 60:02}:{minute % 60:02}"
+        for start, end in ((545, 685), (755, 925))
+        for minute in range(start, end + 1, 5)
+    )
+    + ("15:28",)
+)
+
+
 def schedule(moment, previous):
     moment = moment.astimezone(JST)
-    day = moment.date().isoformat()
-    state = previous if previous and previous.get("date") == day else {}
     if moment.weekday() >= 5:
         return {"state": "weekend"}
-    if moment.time() < walltime(9, 30):
+    day = moment.date().isoformat()
+    local = moment.strftime("%H:%M")
+    if local < SLOTS[0]:
         return {"state": "before_checks"}
-    if moment.time() >= walltime(15, 30):
+    if local >= "15:30":
         return {"state": "session_ended"}
-    if walltime(11, 30) <= moment.time() < walltime(12, 30):
-        return {"state": "lunch", "next_check": f"{day}T12:30:00+09:00"}
-    done = state.get("mandatory_checked", [])
+    if "11:30" <= local < "12:35":
+        return {"state": "lunch", "next_check": f"{day}T12:35:00+09:00"}
+    if "09:00" <= local < "09:05":
+        return {"state": "opening"}
+    slot = max(x for x in SLOTS if x <= local)
+    previous = previous if previous and previous.get("date") == day else {}
+    if previous.get("slot") in SLOTS and previous["slot"] >= slot:
+        return {"state": "already_checked"}
     due = [
-        label
-        for label in ("09:30", "10:30")
-        if label not in done and moment.time() >= walltime.fromisoformat(label)
+        x
+        for x in ("09:30", "10:30")
+        if x <= local and x not in previous.get("mandatory_checked", [])
     ]
-    if due:
-        return {"state": "due", "reason": "mandatory", "cover_mandatory": due}
-    retry = state.get("next_retry")
-    if state.get("needs_retry") and retry and moment >= stamp(retry):
-        return {"state": "due", "reason": "retry", "cover_mandatory": []}
-    return {"state": "finished" if len(done) == 2 else "waiting_1030"}
+    return dict(
+        state="due", slot=slot, reason="mandatory" if due else "periodic", cover_mandatory=due
+    )
 
 
 def next_retry(moment):
     local = moment.astimezone(JST)
-    result = local.replace(minute=(local.minute // 30) * 30, second=0, microsecond=0)
-    result += timedelta(minutes=30)
-    if walltime(11, 30) <= result.time() < walltime(12, 30):
-        result = result.replace(hour=12, minute=30)
-    return result.isoformat() if result.time() < walltime(15, 30) else None
+    for slot in SLOTS:
+        if slot > local.strftime("%H:%M"):
+            return f"{local.date()}T{slot}:00+09:00"
+    return None
 
 
 def calendar_state(project, moment):
@@ -189,6 +201,72 @@ def board_health(project, status, moment):
     return result
 
 
+def kabu_health(root, moment, active):
+    """Inspect local evidence only. Never start a second authentication session."""
+    item = dict(active=False, manual_stop=False, issues=[], data={})
+    issues = item["issues"]
+    try:
+        item["manual_stop"] = any((root / name).exists() for name in ("STOP", "STOP.resuming"))
+        if item["manual_stop"]:
+            issues.append("manual_stop")
+            return item
+        item["active"] = active(root)
+        if not item["active"]:
+            issues.append("process_not_running")
+        info = read_json(root / "status.json", {})
+        if stamp(info["updated_at"]).date() != moment.date():
+            issues.append("status_not_today")
+            return item
+        item.update(
+            state=info.get("state"),
+            reason=info.get("reason"),
+            reported_today_symbols=info.get("current_day_board_symbols"),
+            target_symbols=info.get("target_symbols"),
+        )
+        if info.get("history_error"):
+            issues.append("history_unavailable")
+        if info.get("state") != "recording":
+            issues.append("collector_not_recording")
+        if info.get("capacity_omissions") or info.get("registration_rejections"):
+            issues.append("registration_incomplete")
+        path = root / "research.sqlite"
+        if not path.is_file():
+            issues.append("no_saved_observations")
+            return item
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        ) as db:
+            rows = db.execute(
+                "SELECT id,known_at,quality,trade_time FROM samples ORDER BY id DESC LIMIT 128"
+            ).fetchall()
+        good = [
+            row
+            for row in rows
+            if row[2] in ("observed_book", "incomplete_or_crossed_book")
+            and -5 <= (moment - stamp(row[1])).total_seconds() <= 180
+        ]
+        if not good:
+            issues.append("saved_observations_stale")
+            return item
+        item["data"].update(latest_id=good[0][0], latest_saved_at=good[0][1])
+        if moment.time() >= walltime(9, 5):
+            current = [
+                stamp(row[3]) for row in good if row[3] and trading_age(row[3], moment) <= 300
+            ]
+            if not current:
+                issues.append("market_data_stale")
+            else:
+                item["data"]["latest_market_at"] = max(current).isoformat()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as exc:
+        issues.append("inspection_unavailable")
+        item["error_type"] = type(exc).__name__
+    return item
+
+
+def monitor_kabu(project):
+    return (project / "src/trading_system/research/kabu_panel.py").is_file()
+
+
 def snapshot(project, moment=None, *, active=None):
     from trading_system import desktop_launcher as launcher
 
@@ -196,7 +274,13 @@ def snapshot(project, moment=None, *, active=None):
     active = active or (lambda folder: launcher.lock_active(folder / "writer.lock"))
     started = time.monotonic()
     result = {"checked_at": moment.isoformat(), "components": {}, "issues": []}
+    if monitor_kabu(project):
+        kabu = kabu_health(project / "data/mufg-panel", moment, active)
+        result["components"]["kabu_panel"] = kabu
+        result["issues"].extend("kabu_panel:" + problem for problem in kabu["issues"])
     for broker, folder in FOLDERS.items():
+        if moment.time() < walltime(9):
+            continue
         root = project / "data" / folder
         item = {"active": False, "issues": [], "manual_stop": False}
         try:
@@ -214,6 +298,8 @@ def snapshot(project, moment=None, *, active=None):
                 if status.get("state") in {"failed", "needs_review", "not_started", "stopped"}:
                     item["issues"].append("collector_not_recording")
                 observed_at = moment + timedelta(seconds=time.monotonic() - started)
+                if status.get("feed_stalled"):
+                    item["issues"].append("feed_stalled")
                 if status.get("research_panel_issue"):
                     item["issues"].append("research_panel_unavailable")
                 item["data"] = data_health(
@@ -292,6 +378,7 @@ def run(
     probe=snapshot,
     starter=start_task,
     session_check=calendar_state,
+    alerts=None,
 ):
     project = Path(project).resolve()
     root = project / "data/intraday-health"
@@ -318,11 +405,14 @@ def run(
                 return {"state": "market_closed", "date": day}
             before = probe(project, moment)
             report["before"] = before
-            report["actions"] = recovery_actions(before, starter)
+            if clock().time() < walltime(15, 25) and not (root / "STOP").exists():
+                report["actions"] = recovery_actions(before, starter)
             sleeper(75 if report["actions"] else 20)
             after = probe(project, clock())
             # A recent status alone cannot prove that the collector is advancing.
-            for broker in ("panel",):
+            for broker in ("panel", "kabu_panel"):
+                if broker not in before["components"] or broker not in after["components"]:
+                    continue
                 old = before["components"][broker].get("data", {}).get("latest_id")
                 new = after["components"][broker].get("data", {}).get("latest_id")
                 if old is not None and new is not None and new <= old:
@@ -340,7 +430,8 @@ def run(
             "mandatory_checked": done,
             "needs_retry": not healthy,
             "next_retry": next_retry(clock()) if not healthy else None,
-            "next_mandatory": None if "10:30" in done else f"{day}T10:30:00+09:00",
+            "next_mandatory": next_retry(clock()),
+            "slot": decision["slot"],
             "last_result": report["state"],
             "checked_at": clock().isoformat(),
         }
@@ -349,6 +440,13 @@ def run(
         save(root / "runs" / day / filename, report)
         save(root / "status.json", report)
         save(root / "state.json", state)
+        if alerts is not None and not (root / "STOP").exists():
+            try:
+                report["notification"] = alerts(root, report, prior)
+            except Exception:
+                report["notification"] = {"state": "notification_failed"}
+            save(root / "runs" / day / filename, report)
+            save(root / "status.json", report)
         return report
 
 
@@ -360,7 +458,9 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
-        result = snapshot(args.project) if args.inspect else run(args.project)
+        from trading_system.health_alerts import process
+
+        result = snapshot(args.project) if args.inspect else run(args.project, alerts=process)
     except ValueError as exc:
         if str(exc) != "broker_state_already_open":
             raise

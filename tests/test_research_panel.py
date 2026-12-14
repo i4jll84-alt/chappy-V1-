@@ -576,7 +576,7 @@ def test_paired_feed_reopens_once_and_confirms_market_update(tmp_path, monkeypat
 
     def read(*args, **kwargs):
         data = sample()
-        if now >= T + timedelta(minutes=8):
+        if now >= T + timedelta(minutes=7):
             data["items"][0]["quote"][2] = now.strftime("%H:%M:%S")
             publish_stop(tmp_path)
         return data
@@ -596,3 +596,38 @@ def test_paired_feed_reopens_once_and_confirms_market_update(tmp_path, monkeypat
     evidence = json.loads(receipt.read_bytes())
     assert evidence["state"] == "reopened"
     assert evidence["market_update_observed_at"] > evidence["at"]
+
+
+def test_recovery_retries_once_without_false_recovery_or_late_restart(tmp_path, monkeypatch):
+    close = Mock(return_value=True)
+    monkeypatch.setattr(p, "close_paired_book", close)
+    watch = p.FeedWatch()
+    now = T.replace(hour=15, minute=10, second=41)
+    watch.observe(now, now, None)
+    opener = Mock()
+
+    def recover(offset, pending=None):
+        return p.recover_feed(
+            tmp_path,
+            watch,
+            tmp_path / "book",
+            now + timedelta(seconds=offset),
+            lambda: False,
+            opener,
+            pending,
+        )
+
+    first = recover(300)
+    assert recover(449, first) == first
+    retry = recover(450, first)
+    assert retry != first and retry[2]["state"] == "reopened"
+    assert recover(700, retry) == retry
+    assert reopen_count(tmp_path) == 2 and opener.call_count == 2
+    assert all("market_update_observed_at" not in r[2] for r in (first, retry))
+    late = now.replace(hour=15, minute=25)
+    p.recover_feed(tmp_path / "late", watch, tmp_path / "book", late, lambda: False, opener, None)
+    assert close.call_count == 2
+
+
+def reopen_count(root):
+    return len(list((root / "feed-recovery").glob("*.json")))

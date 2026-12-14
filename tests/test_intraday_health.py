@@ -28,11 +28,11 @@ def state(done=(), retry=False, next_at=None):
 @pytest.mark.parametrize(
     "moment,previous,expected",
     [
-        ("2026-11-24T09:29:59+09:00", {}, "before_checks"),
+        ("2026-11-24T08:49:59+09:00", {}, "before_checks"),
         ("2026-11-24T09:30:00+09:00", {}, "due"),
-        ("2026-11-24T10:00:00+09:00", state(["09:30"]), "waiting_1030"),
+        ("2026-11-24T10:00:00+09:00", state(["09:30"]), "due"),
         ("2026-11-24T10:30:00+09:00", state(["09:30"]), "due"),
-        ("2026-11-24T11:00:00+09:00", state(["09:30", "10:30"]), "finished"),
+        ("2026-11-24T11:00:00+09:00", state(["09:30", "10:30"]), "due"),
         ("2026-11-24T10:00:00+09:00", state(["09:30"], True, "2026-11-24T10:00:00+09:00"), "due"),
         (
             "2026-11-24T11:30:00+09:00",
@@ -42,7 +42,7 @@ def state(done=(), retry=False, next_at=None):
         (
             "2026-11-24T12:30:00+09:00",
             state(["09:30", "10:30"], True, "2026-11-24T12:30:00+09:00"),
-            "due",
+            "lunch",
         ),
         ("2026-11-24T15:30:00+09:00", state(["09:30"], True), "session_ended"),
         ("2026-11-28T09:30:00+09:00", {}, "weekend"),
@@ -58,9 +58,9 @@ def test_missed_slots_are_checked_now_once_without_backdating():
 
 
 def test_retry_grid_stops_at_lunch_and_close():
-    assert h.next_retry(at("2026-11-24T09:31:20+09:00")) == "2026-11-24T10:00:00+09:00"
-    assert h.next_retry(at("2026-11-24T11:01:00+09:00")) == "2026-11-24T12:30:00+09:00"
-    assert h.next_retry(at("2026-11-24T15:01:00+09:00")) is None
+    assert h.next_retry(at("2026-11-24T09:31:20+09:00")) == "2026-11-24T09:35:00+09:00"
+    assert h.next_retry(at("2026-11-24T11:26:00+09:00")) == "2026-11-24T12:35:00+09:00"
+    assert h.next_retry(at("2026-11-24T15:28:00+09:00")) is None
 
 
 def healthy(sequence=1):
@@ -80,7 +80,7 @@ def healthy(sequence=1):
     }
 
 
-def test_two_healthy_checks_skip_all_additional_checks_and_keep_records(tmp_path):
+def test_healthy_does_not_cancel_next_check_or_duplicate_current_slot(tmp_path):
     current = [at()]
     probe = Mock(side_effect=[healthy(1), healthy(2), healthy(10), healthy(11)])
     starter = Mock()
@@ -93,14 +93,14 @@ def test_two_healthy_checks_skip_all_additional_checks_and_keep_records(tmp_path
     )
     first = h.run(tmp_path, **kwargs)
     assert first["state"] == "healthy" and first["next"]["next_mandatory"].endswith(
-        "10:30:00+09:00"
+        "09:35:00+09:00"
     )
-    current[0] = at("2026-11-24T10:00:00+09:00")
-    assert h.run(tmp_path, **kwargs)["state"] == "waiting_1030"
+    current[0] = at("2026-11-24T09:33:00+09:00")
+    assert h.run(tmp_path, **kwargs)["state"] == "already_checked"
     current[0] = at("2026-11-24T10:30:00+09:00")
     assert h.run(tmp_path, **kwargs)["state"] == "healthy"
-    current[0] = at("2026-11-24T11:00:00+09:00")
-    assert h.run(tmp_path, **kwargs)["state"] == "finished"
+    current[0] = at("2026-11-24T10:31:00+09:00")
+    assert h.run(tmp_path, **kwargs)["state"] == "already_checked"
     assert probe.call_count == 4
     starter.assert_not_called()
     assert len(list((tmp_path / "data/intraday-health/runs/2026-11-24").glob("*.json"))) == 2
@@ -125,7 +125,7 @@ def test_rakuten_recovery_keeps_retry_when_data_stays_missing(tmp_path):
     )
     starter.assert_called_once_with("panel")
     assert result["next"]["needs_retry"]
-    assert result["next"]["next_retry"] == "2026-11-24T10:00:00+09:00"
+    assert result["next"]["next_retry"] == "2026-11-24T09:35:00+09:00"
 
 
 def test_recovered_retry_does_not_cancel_mandatory_1030(tmp_path):
@@ -141,7 +141,7 @@ def test_recovered_retry_does_not_cancel_mandatory_1030(tmp_path):
     )
     assert not result["next"]["needs_retry"]
     assert result["next"]["mandatory_checked"] == ["09:30"]
-    assert result["next"]["next_mandatory"].endswith("10:30:00+09:00")
+    assert result["next"]["next_mandatory"].endswith("10:05:00+09:00")
 
 
 def test_no_progress_is_abnormal_even_with_recent_status(tmp_path):
@@ -353,7 +353,7 @@ def test_stopped_worker_starts_rakuten_with_migrated_settings(tmp_path, monkeypa
     rss.assert_called_once()
 
 
-def test_retired_broker_has_no_health_inspection_or_restart(tmp_path):
+def test_installation_without_local_collector_never_starts_legacy_task(tmp_path):
     old = tmp_path / "data/mufg-panel"
     old.mkdir(parents=True)
     (old / "status.json").write_text('{"state":"waiting_for_station"}')
@@ -418,3 +418,94 @@ def test_board_health_reports_actual_receipt_timestamp(tmp_path, seconds, stale)
     )
     assert result["latest_received_at"] == when
     assert ("rakuten_board_receipts_stale" in result["issues"]) == stale
+
+
+def test_afternoon_checks_continue_and_end_before_close(tmp_path):
+    assert len(h.SLOTS) == 66
+    done = state(["09:30", "10:30"])
+    for slot in h.SLOTS:
+        moment = at(f"2026-11-24T{slot}:00+09:00")
+        assert h.schedule(moment, done)["slot"] == slot
+        done["slot"] = slot
+        assert h.schedule(moment, done)["state"] == "already_checked"
+    assert "15:15" in h.SLOTS and "15:20" in h.SLOTS
+    assert h.SLOTS[-1] == "15:28"
+    assert h.schedule(at("2026-11-24T12:34:59+09:00"), {})["state"] == "lunch"
+    assert h.schedule(at("2026-11-24T09:01:00+09:00"), {})["state"] == "opening"
+
+
+def test_close_and_manual_stop_prevent_restarts(tmp_path):
+    before = healthy()
+    before["components"]["panel"].update(active=False, issues=["market_data_stale"])
+    starter = Mock()
+    opts = dict(
+        clock=lambda: at("2026-11-24T15:25:00+09:00"),
+        starter=starter,
+        probe=Mock(side_effect=[before, healthy(2)]),
+        session_check=lambda *_: True,
+        sleeper=lambda _: None,
+    )
+    assert h.run(tmp_path, **opts)["state"] == "healthy"
+    starter.assert_not_called()
+    h.save(tmp_path / "data/intraday-health/STOP", {})
+    assert h.run(tmp_path, **opts)["state"] == "disabled"
+
+
+def test_kabu_checks_original_rows_even_if_status_is_recording(tmp_path):
+    root = tmp_path / "data/mufg-panel"
+    root.mkdir(parents=True)
+    h.save(root / "status.json", dict(updated_at=at().isoformat(), state="recording"))
+    with closing(sqlite3.connect(root / "research.sqlite")) as db:
+        db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY,known_at,quality,trade_time)")
+
+        def insert(when, trade):
+            db.execute(
+                "INSERT INTO samples(known_at,quality,trade_time) VALUES(?,?,?)",
+                (when.isoformat(), "observed_book", trade.isoformat()),
+            )
+            db.commit()
+
+        def check():
+            return h.kabu_health(root, at(), lambda _: True)
+
+        assert "saved_observations_stale" in check()["issues"]
+        insert(at() - timedelta(minutes=5), at())
+        assert "saved_observations_stale" in check()["issues"]
+        insert(at(), at() - timedelta(minutes=10))
+        assert "market_data_stale" in check()["issues"]
+        insert(at(), at())
+        assert not check()["issues"] and check()["data"]["latest_id"] == 3
+        h.save(root / "STOP", {})
+        assert check()["manual_stop"]
+
+
+def test_active_kabu_without_progress_never_requests_second_session(tmp_path):
+    before, after = healthy(), healthy(2)
+    for snap in (before, after):
+        snap["components"]["kabu_panel"] = dict(
+            active=True, manual_stop=False, issues=[], data={"latest_id": 13}
+        )
+    starter = Mock()
+    r = h.run(
+        tmp_path,
+        clock=at,
+        probe=Mock(side_effect=[before, after]),
+        starter=starter,
+        session_check=lambda *_: True,
+        sleeper=lambda _: None,
+    )
+    assert "kabu_panel:no_progress_during_verification" in r["after"]["issues"]
+    starter.assert_not_called()
+
+
+def test_alert_exception_never_erases_health_report_or_exposes_details(tmp_path):
+    report = h.run(
+        tmp_path,
+        clock=at,
+        probe=Mock(side_effect=[healthy(), healthy(2)]),
+        session_check=lambda *_: True,
+        sleeper=lambda _: None,
+        alerts=Mock(side_effect=RuntimeError("private")),
+    )
+    assert report["notification"]["state"] == "notification_failed"
+    assert report["state"] == "healthy" and "private" not in json.dumps(report)

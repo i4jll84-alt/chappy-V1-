@@ -6,6 +6,7 @@ foreach ($book in $excel.Workbooks) {
     if ([string]::Equals($book.FullName,$WorkbookPath,[StringComparison]::OrdinalIgnoreCase)) {
         # The dated workbook is a generated market-data display. Raw data is in SQLite.
         $book.Close($false)
-        break
+        exit 0
     }
 }
+exit 1
