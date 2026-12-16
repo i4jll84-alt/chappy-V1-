@@ -492,7 +492,11 @@ class PlanDashboard:
         ui.configure(notebook)
         self.status_tab = status_tab = ttk.Frame(notebook)
         self.e_only = bool(present_specs(project))
-        notebook.add(status_tab, text="プランEの稼働状況" if self.e_only else "各プランの稼働状況")
+        from trading_system.research.plan_f_report import present
+
+        has_f = present(project)
+        title = "プランEの稼働状況" if self.e_only and not has_f else "各プランの稼働状況"
+        notebook.add(status_tab, text=title)
         self.canvas = canvas = tk.Canvas(status_tab, highlightthickness=0, background=ui.PAGE)
         scrollbar = ttk.Scrollbar(status_tab, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -545,7 +549,7 @@ class PlanDashboard:
                 ("mark", "最終評価日", 93),
                 ("entry", "対象寄付日", 93),
             ],
-            height=2,
+            height=5 if has_f else 2,
             scrollable=not self.e_only,
         )
         self.profit_colours(self.accounts)

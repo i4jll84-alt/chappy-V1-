@@ -114,7 +114,7 @@ def positions(project, key, plan):
                 )
             )
         return result
-    if key == "C" or plan.get("adapter") in ("plan_b_v21", "plan_c500"):
+    if key in {"C", "F"} or plan.get("adapter") in ("plan_b_v21", "plan_c500"):
         return [
             dict(
                 plan=key,
@@ -211,6 +211,8 @@ def holdings_snapshot(project, plans, now):
     specs = present_specs(project)
     if specs:
         ids = {key: label for key, _, _, label in specs}
+        if "F" in plans:
+            ids["F"] = "プランF（旧ME単体）"
         plans = {key: plans.get(key, {"display_name": label}) for key, label in ids.items()}
         expected = plans
     else:

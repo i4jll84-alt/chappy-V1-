@@ -874,6 +874,10 @@ def _next_stop(reader, plan, decision, target):
 
 
 def _planned(reader, plan, state, next_day, master):
+    if plan.get("adapter") == "plan_f":
+        from . import plan_f_report
+
+        return plan_f_report.planned(reader, state, next_day, master)
     if plan.get("adapter") in E_ADAPTERS:
         from importlib import import_module
 
@@ -1043,6 +1047,11 @@ def build_report_packet(project, asof, *, now=None):
         ids = (*[key for key in ids if key in active], "E_v3_cap980")
     if first_e:
         ids = (*[key for key in ids if key in active], "E_cash_first")
+    from . import plan_f_report
+
+    if asof >= plan_f_report.SPEC["start"] and plan_f_report.present(reader.project):
+        active["F"] = dict(plan_f_report.SPEC)
+        ids = (*ids, "F")
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
     start = min(p["start"] for p in active.values())
@@ -1105,6 +1114,12 @@ def build_report_packet(project, asof, *, now=None):
                 loader = capped_report.account
             elif plan.get("adapter") == "plan_e_cash_first":
                 loader = first_report.account
+            elif plan.get("adapter") == "plan_f":
+                loader = plan_f_report.account
+                row["board_source_note"] = (
+                    "旧ME単体。日足寄付で模擬し、片道滑り0.10%と手数料0.05%を反映。"
+                    "初回1分の照合と規制の確認は別管理。翌朝08時30分までに新規予定を確定。"
+                )
             state, closed, fees, _ = loader(reader, plan, asof, required)
             if key == "C":
                 close = reader.read(
@@ -1113,6 +1128,10 @@ def build_report_packet(project, asof, *, now=None):
                 state["_native_hash"] = close["native_sha256"]
             if plan.get("adapter") in E_ADAPTERS:
                 row["paper_monitor"] = state["paper_monitor"]
+            if key == "F" and state.get("missed"):
+                row["issues"].append(
+                    f"寄付前の記録欠測 {state['missed']}日。欠測日の新規・決済は未執行"
+                )
             holdings = _holdings(state, plan, prices, master, asof)
             for trade in closed:
                 trade["name"] = (
@@ -1201,7 +1220,9 @@ def build_report_packet(project, asof, *, now=None):
 
                 row.update({field: state[field] for field in CAP_FIELDS if field in state})
             row.update(
-                status="complete" if next_status == "complete" else "partial",
+                status="complete"
+                if next_status == "complete" and not (key == "F" and state.get("missed"))
+                else "partial",
                 history_status="complete",
                 next_plan_status=next_status,
                 operational_status="ready"

@@ -55,6 +55,7 @@ def plan_order(packet):
     ids = tuple(packet.get("active_plan_ids", PLAN_ORDER))
     base = ids
     for key, adapter in (
+        ("F", "plan_f"),
         ("E_cash_first", "plan_e_cash_first"),
         ("E_v3_cap980", "plan_e_v3_cap980"),
         ("E_v3", "plan_e_v3"),

@@ -73,6 +73,8 @@ def pending(project, day):
 
 
 def snapshots(project):
+    from trading_system.research import plan_f_report
+
     results = {}
     for key, adapter in adapters(project).items():
         try:
@@ -84,4 +86,6 @@ def snapshots(project):
                 status="needs_review",
                 issue="口座表示を確認できません (" + type(exc).__name__ + ")",
             )
+    if plan_f_report.present(project):
+        results["F"] = plan_f_report.snapshot(project)
     return results
