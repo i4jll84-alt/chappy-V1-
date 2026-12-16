@@ -1,5 +1,9 @@
 # カブコムの研究用データ取得
 
+## 2026年12月16日　通信失敗後の再受信
+
+研究取得の累計失敗件数は残す。同一の取得中に通信失敗した銘柄で、その後に両側の板を正常に受信できた場合、対応する失敗件数を「通信失敗後に再受信」と表示する。再受信前の欠測は残る。他の銘柄の受信、不完全な板、登録上限などの別のエラーでは解消しない。再受信件数が記録されていない旧形式では失敗件数をすべて「要確認」とする。
+
 ## 2026年12月15日　認証時にHTTP 400が続く場合
 
 [公式仕様](https://raw.githubusercontent.com/kabucom/kabusapi/master/reference/kabu_STATION_API.yaml)の本番URLは `http://localhost:18080/kabusapi`。今回の端末ではWindowsのHTTP.sysが `localhost` で待ち受けていた。同一PCの同一ポートでも、IPアドレスをホスト名に使うとHTTP 400（Invalid Hostname）が返った。登録名を使った認証情報なしの照会ではAPIのHTTP 401（4001009）を確認した。これはAPIに届くことだけを示す。HTTP 400だけでパスワードの誤りは判断できない。[公式エラー一覧](https://kabucom.github.io/kabusapi/ptal/error.html)
