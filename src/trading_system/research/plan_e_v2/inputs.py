@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .. import plan_e_inputs as frozen
+from .. import plan_e_sor as sor
 
 shared = frozen.shared
 JST = frozen.JST
@@ -166,6 +167,7 @@ def prepare_quarter(project, signal, target, asof, state, cfg):
 
 
 def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
+    cfg = sor.order_config(target, cfg)
     project = Path(project)
     cutoff = shared._stamp(cutoff)
     if morning:

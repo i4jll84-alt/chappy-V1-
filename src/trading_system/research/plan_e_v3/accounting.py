@@ -5,6 +5,7 @@ import math
 from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal
 
+from .. import plan_e_sor as sor
 from ..plan_e_store import check, risk
 from ..plan_e_v2.store import validate_orders
 
@@ -122,7 +123,7 @@ def reconcile(day, old, new, orders, flows, cfg):
         if not qty:
             continue
         gross = qty * r["exec_price"]
-        fee = cfg["fee_fixed"] + gross * cfg["fee_rate"]
+        fee = sor.expected_commission(day, r, cfg)
         check(r["commission_yen"], fee, "fee")
         key = strategy, r["code"]
         if r["side"] == "BUY":
@@ -146,9 +147,12 @@ def reconcile(day, old, new, orders, flows, cfg):
             if p is None or qty != p["shares"]:
                 raise ValueError("plan_e_exit_position")
             if strategy == "D":
-                entry_fee = p.get(
-                    "entry_fee", cfg["fee_fixed"] + p["entry_price"] * qty * cfg["fee_rate"]
-                )
+                entry_fee = p.get("entry_fee")
+                if entry_fee is None:
+                    entry_cfg = sor.order_config(p["entry_date"], cfg)
+                    entry_fee = (
+                        entry_cfg["fee_fixed"] + p["entry_price"] * qty * entry_cfg["fee_rate"]
+                    )
                 charge = interest(p, day, cfg)
                 pnl = (r["exec_price"] - p["entry_price"]) * qty
                 check(r["interest_yen"], charge, "interest_paid")

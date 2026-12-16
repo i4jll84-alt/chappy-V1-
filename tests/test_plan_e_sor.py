@@ -142,7 +142,7 @@ def test_sor_auction_and_stop_through_settlement(tmp_path, store, executor):
     assert rows[1]["stop_trigger_price"] == 960
     assert all(r["paper_only"] and r["broker_checked_at"] for r in rows)
     assert [r["cash_margin"] for r in rows] == ([1, 1] if store is cash else [2, 3])
-    assert rows[0]["commission_yen"] == 60
+    assert [row["commission_yen"] for row in rows] == [0, 0]
     assert state["positions"] == []
     if store is not cash:
         assert rows[1]["interest_yen"] == 7
@@ -200,6 +200,7 @@ def test_closing_auction_and_preopen_sale(tmp_path):
         _, (_, rows, *_), _ = replay(
             tmp_path, cash, cash_execution, d=False, state_patch=dict(positions=[p], cash=4900000)
         )
+        assert rows[0]["commission_yen"] == 0
         assert [(r["session_type"], r["front_order_type"], r["exec_price"]) for r in rows] == [
             (session, front, px)
         ]
@@ -263,6 +264,43 @@ def test_applicable_period_uses_time_of_day():
     with pytest.raises(sor.BoardHold, match="broker_restriction"):
         sor.applicable([rule], at("13:00:00"), "BUY", True)
     sor.applicable([rule], at("15:30:00"), "BUY", True)
+
+
+def test_sor_fee_requires_routing_and_broker_receipt():
+    cfg = cash.config(ROOT)
+    ordinary = dict(exec_price=1000, filled_qty=100)
+    assert sor.expected_commission("2026-12-11", ordinary, cfg) == 60
+    assert sor.expected_commission(DAY, ordinary, cfg) == 60
+    row = dict(
+        **ordinary,
+        **sor.instruction("BUY", "OPEN", False),
+        paper_only=True,
+        broker_checked_at=at("08:55:00").isoformat(),
+        event_at=at("09:00:00").isoformat(),
+    )
+    assert sor.expected_commission(DAY, row, cfg) == 0
+    for mutation in [
+        dict(broker_checked_at=None),
+        dict(broker_checked_at=at("09:00:01").isoformat()),
+        dict(requested_exchange=1),
+        dict(routing_model=None),
+        dict(paper_only=False),
+    ]:
+        with pytest.raises(ValueError, match="sor_fee_evidence"):
+            sor.expected_commission(DAY, dict(row, **mutation), cfg)
+
+
+def test_only_sor_sizing_can_use_exact_cash_for_a_lot():
+    cfg = cash.config(ROOT)
+    assert sor.order_config("2026-12-11", cfg) is cfg
+    pricing = sor.order_config(DAY, cfg)
+    assert pricing["fee_rate"] == pricing["fee_fixed"] == 0
+    assert cfg["fee_rate"] > 0 and cfg["fee_fixed"] > 0
+    state = dict(nav=5000000, cash=100000, positions=[])
+    dec = dict(d_orders=[], v_orders=[dict(code="72030", limit_price=1000)])
+    assert sor.preopen_caps(dec, state, cfg)["V", "72030"] == 100
+    state["cash"] -= 1
+    assert sor.preopen_caps(dec, state, cfg)["V", "72030"] == 0
 
 
 def test_preopen_reservations_do_not_depend_on_fills():

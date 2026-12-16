@@ -129,9 +129,8 @@ def test_fill_stop_interest_and_costs(project, credit):
     assert [o["cash_margin"] for o in orders] == ([2, 3] if credit else [1, 1])
     assert all(o["paper_only"] for o in orders)
     assert audit["margin_interest_paid"] == (7 if credit else 0)
-    assert audit["ending_equity"] == pytest.approx(
-        old["cash"] - 5200 - 60 - 57.4 - (7 if credit else 0)
-    )
+    assert [row["commission_yen"] for row in orders] == [0, 0]
+    assert audit["ending_equity"] == pytest.approx(old["cash"] - 5200 - (7 if credit else 0))
     assert audit["cash_recon_diff_yen"] == 0
 
 
@@ -163,7 +162,7 @@ def test_morning_close_repeat_report_and_spot_d(project, monkeypatch):
         assert db.execute("select count(*) from closes").fetchone()[0] == 1
         assert common.event(db, "decisions", DAY)["d_orders"][0]["funding"] == "cash"
     snap = active.status(project)
-    assert snap["nav"] == 5001940 and snap["margin_notional"] == 0
+    assert snap["nav"] == 5002000 and snap["margin_notional"] == 0
     assert plan_holdings.positions(project, PLAN, snap)
     monkeypatch.setattr(data, "_calendar", lambda *a: ([SEED, DAY], "2026-12-15"))
     monkeypatch.setattr(data, "_topix", lambda *a: {SEED: 100, DAY: 100})
@@ -177,7 +176,7 @@ def test_morning_close_repeat_report_and_spot_d(project, monkeypatch):
     row = packet["plans"][PLAN]
     assert row["display_name"] == DISPLAY_NAME
     assert row["history_status"] == "complete", row
-    assert row["nav"] == 5001940
+    assert row["nav"] == 5002000 and row["fees"] == 0
     from trading_system.research import forward_reports
 
     packet["report_periods"] = ["day"]

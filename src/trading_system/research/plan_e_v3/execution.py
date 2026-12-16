@@ -121,6 +121,8 @@ def _settle(
         raise ValueError("invalid_lot")
     shared._number(cfg["fee_fixed"], "fee_fixed", zero=True)
     shared._number(cfg["fee_rate"], "fee_rate", zero=True)
+    base_cfg = cfg
+    cfg = sor.order_config(day, cfg)
     result = copy.deepcopy(state)
     if decision.get("corporate_unresolved"):
         _review(
@@ -536,7 +538,11 @@ def _settle(
         proceeds = px * quantity - charge
         if p["strategy"] == "D":
             interest = accountant.interest(p, day, cfg)
-            entry_fee = p.get("entry_fee", fee(p["entry_price"] * quantity, cfg))
+            entry_fee = p.get("entry_fee")
+            if entry_fee is None:
+                entry_fee = fee(
+                    p["entry_price"] * quantity, sor.order_config(p["entry_date"], base_cfg)
+                )
             realized = (px - p["entry_price"]) * quantity
             proceeds = realized - entry_fee - charge - interest
             flows["margin_realized_pnl"] += realized

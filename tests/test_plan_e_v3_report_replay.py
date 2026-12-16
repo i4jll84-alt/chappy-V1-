@@ -102,36 +102,36 @@ def test_two_day_credit_report_recomputes_fees_interest_and_maintenance(ledger):
     project, _, plan, closes = ledger
     first, closed, fees, _ = read_account(project, plan, DAY)
     assert closed == []
-    assert first["cash"] == 4_899_940
-    assert first["nav"] == 5_019_933
+    assert first["cash"] == 4_900_000
+    assert first["nav"] == 5_019_993
     assert first["realized"] == 0
-    assert first["unrealized"] == 19_933
+    assert first["unrealized"] == 19_993
     assert first["margin_notional"] == 100_000
     assert first["total_accrued_interest"] == 7
-    assert first["maint_ratio"] == pytest.approx(4_997_933 / 100_000)
-    assert sum(f["fee"] for f in fees) == 60  # V fee only; D entry fee is deferred.
+    assert first["maint_ratio"] == pytest.approx(4_997_993 / 100_000)
+    assert sum(f["fee"] for f in fees) == 0  # SOR applies to both sleeves.
     d_entry = closes[DAY]["orders"][0]
     assert d_entry["trade_type"] == "MARGIN_LONG"
     assert d_entry["cash_effect_yen"] == 0
-    assert d_entry["deferred_entry_fee_yen"] == 60
+    assert d_entry["deferred_entry_fee_yen"] == 0
 
     last, closed, fees, _ = read_account(project, plan, END)
     assert len(closed) == 1 and closed[0]["strategy"] == "D"
     assert closed[0]["interest"] == 30  # Friday 7 + Saturday through Monday 23.
-    assert closed[0]["fees"] == 130
-    assert closed[0]["net"] == 19_840
-    assert last["cash"] == 4_919_780
-    assert last["nav"] == 5_009_780
-    assert last["realized"] == 19_840
-    assert last["unrealized"] == -10_060
+    assert closed[0]["fees"] == 0
+    assert closed[0]["net"] == 19_970
+    assert last["cash"] == 4_919_970
+    assert last["nav"] == 5_009_970
+    assert last["realized"] == 19_970
+    assert last["unrealized"] == -10_000
     assert last["margin_notional"] == 0
     assert last["maint_ratio"] is None
     assert last["total_accrued_interest"] == 0
-    assert sum(f["fee"] for f in fees) == 190
+    assert sum(f["fee"] for f in fees) == 0
     assert [(p["strategy"], p["trade_type"]) for p in last["positions"]] == [("V", "SPOT")]
 
 
-@pytest.mark.parametrize("fault", ["accrual", "exit_interest", "maintenance", "funding"])
+@pytest.mark.parametrize("fault", ["accrual", "exit_interest", "maintenance", "funding", "sor_fee"])
 def test_report_independently_rejects_corrupted_credit_journal(ledger, fault):
     project, db, plan, closes = ledger
     day = END if fault == "exit_interest" else DAY
@@ -140,6 +140,8 @@ def test_report_independently_rejects_corrupted_credit_journal(ledger, fault):
         packet["state"]["positions"][0]["accrued_interest"] += 1
     elif fault == "exit_interest":
         packet["orders"][0]["interest_yen"] += 1
+    elif fault == "sor_fee":
+        packet["orders"][0]["commission_yen"] = 60
     elif fault == "maintenance":
         packet["audit"]["maint_ratio"] += 1
     else:

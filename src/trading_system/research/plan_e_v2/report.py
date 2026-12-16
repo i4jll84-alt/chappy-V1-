@@ -151,9 +151,7 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                 price, paid = r.number(order["exec_price"]), r.number(order["commission_yen"])
                 if price <= 0:
                     raise r.ReportInputError("E invalid fill price")
-                r.same(
-                    paid, cfg["fee_fixed"] + qty * price * cfg["fee_rate"], "E fill fee mismatch"
-                )
+                r.same(paid, sor.expected_commission(day, order, cfg), "E fill fee mismatch")
                 proof = [
                     p
                     for p in close["evidence"]

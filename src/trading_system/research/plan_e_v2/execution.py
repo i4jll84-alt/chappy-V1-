@@ -114,6 +114,7 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
         raise ValueError("invalid_lot")
     shared._number(cfg["fee_fixed"], "fee_fixed", zero=True)
     shared._number(cfg["fee_rate"], "fee_rate", zero=True)
+    cfg = sor.order_config(day, cfg)
     result = copy.deepcopy(state)
     if decision.get("corporate_unresolved"):
         _review(

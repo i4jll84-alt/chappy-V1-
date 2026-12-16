@@ -61,6 +61,32 @@ def active(day):
     return day >= START
 
 
+def order_config(day, cfg):
+    """Use the SOR tariff for sizing and execution only, leaving frozen inputs intact."""
+    return dict(cfg, fee_fixed=0.0, fee_rate=0.0) if active(day) else cfg
+
+
+def expected_commission(day, order, cfg):
+    """Check the route of a filled order. An exchange quote alone never qualifies."""
+    if order.get("routing_model") != MODEL and order.get("requested_exchange") != 9:
+        return cfg["fee_fixed"] + order["exec_price"] * order["filled_qty"] * cfg["fee_rate"]
+    checked = market.timestamp(order.get("broker_checked_at"))
+    event = market.timestamp(order.get("event_at"))
+    if not (
+        active(day)
+        and order.get("routing_model") == MODEL
+        and order.get("requested_exchange") == 9
+        and order.get("board_exchange") == 1
+        and order.get("paper_only") is True
+        and checked
+        and event
+        and checked.date().isoformat() == event.date().isoformat() == day
+        and checked < event
+    ):
+        raise ValueError("sor_fee_evidence_unverified")
+    return 0.0
+
+
 def preopen_caps(decision, state, cfg):
     """Reserve whole-lot quantities at the frozen limits before any fill is observed."""
     margin = (
@@ -99,14 +125,13 @@ def preopen_caps(decision, state, cfg):
         left = len(buys) - rank
         budget = min(v_budget / slots, v_room / left, cash / left, gross)
         price = o["limit_price"]
-        qty = max(0, math.floor((budget - cfg["fee_fixed"]) / (price * (1 + cfg["fee_rate"]))))
+        qty = max(0, math.floor(budget / price))
         qty = qty // cfg["lot"] * cfg["lot"] if rank < slots - len(v_positions) else 0
         caps["V", o["code"]] = qty
         if qty:
             cost = price * qty
-            total = cost * (1 + cfg["fee_rate"]) + cfg["fee_fixed"]
-            cash -= total
-            v_room -= total
+            cash -= cost
+            v_room -= cost
             gross -= cost
     return caps
 

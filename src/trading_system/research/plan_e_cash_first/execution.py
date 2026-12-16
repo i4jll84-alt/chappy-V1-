@@ -1,7 +1,7 @@
 """Settle the two funding types from the same paper-only preopen decision."""
 
 from .. import plan_e_sor as sor
-from ..plan_e_store import risk
+from ..plan_e_store import check, risk
 from ..plan_e_v2 import execution as spot
 from ..plan_e_v2 import store
 from ..plan_e_v3 import accounting
@@ -102,6 +102,7 @@ def reconcile(day, old, new, orders, flows, cfg):
     for o in orders:
         if not o["filled_qty"]:
             continue
+        check(o["commission_yen"], sor.expected_commission(day, o, cfg), "fee")
         if o["trade_type"] == "MARGIN_LONG":
             cash += o["cash_effect_yen"]
         else:

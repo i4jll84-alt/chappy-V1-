@@ -151,19 +151,19 @@ def test_report_replays_transfer_and_empty_sessions(project, monkeypatch):
             state = store.get_state(db)
             if day != dates[-1]:
                 assert (
-                    state["cumulative_withdrawn"] == 0 and state["locked_withdrawal_cash"] == 12485
+                    state["cumulative_withdrawn"] == 0 and state["locked_withdrawal_cash"] == 12500
                 )
-        assert state["cumulative_withdrawn"] == 12485 and state["locked_withdrawal_cash"] == 0
+        assert state["cumulative_withdrawn"] == 12500 and state["locked_withdrawal_cash"] == 0
         selection = report.selection(forward_report_data._Reader(project, now), day)
         reader = forward_report_data._Reader(project, now)
         read, trades, _, _ = report.account(reader, selection, day, dates)
         assert len(trades) == 1
-        assert read["total_wealth"] == pytest.approx(5_049_855)
-        assert read["nav"] == pytest.approx(read["total_wealth"] - 12485)
+        assert read["total_wealth"] == pytest.approx(5_050_000)
+        assert read["nav"] == pytest.approx(read["total_wealth"] - 12500)
         store.export_logs(db, out, cfg)
         with (out / "capital_transfers.csv").open(encoding="utf-8-sig") as f:
             (transfer,) = list(csv.DictReader(f))
-        assert transfer["eligible_date"] == dates[-1] and float(transfer["amount"]) == 12485
+        assert transfer["eligible_date"] == dates[-1] and float(transfer["amount"]) == 12500
         close = json.loads(db.execute("select body from closes where day=?", (day,)).fetchone()[0])
         # A plausible extra market day in a saved audit still has to match the source calendar.
         correct_calendar = list(close["audit"]["settlement_calendar"])

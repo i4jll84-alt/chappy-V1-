@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 from trading_system.storage.store import atomic_write
 
+from .. import plan_e_sor as sor
 from ..plan_e_store import check, risk, symbol, write_state
 from . import monitor
 
@@ -188,7 +189,7 @@ def reconcile(day, old, new, orders, flows, cfg):
             continue
         gross = r["filled_qty"] * r["exec_price"]
         fee = r["commission_yen"]
-        check(fee, cfg["fee_fixed"] + gross * cfg["fee_rate"], "fee")
+        check(fee, sor.expected_commission(day, r, cfg), "fee")
         if r["side"] == "BUY":
             if old["halt_active"] or r["session_type"] != "OPEN":
                 raise ValueError("plan_e_prohibited_buy")
