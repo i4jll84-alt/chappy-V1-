@@ -3,6 +3,7 @@
 import csv
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -164,6 +165,76 @@ def test_pending_review_is_not_confirmed_fill_and_rebuild_replaces_it(db, tmp_pa
     assert rebuilt["latest"]["filled_order_count"] == 0
     assert rebuilt["latest"]["freshness_hold_count"] == 0
     assert read(tmp_path, "orders") == []
+
+
+def valid_morning(db, day, **changes):
+    data = dict(
+        target=day,
+        prospective=True,
+        recorded_at=day + "T08:15:30+09:00",
+        gate=dict(jsf_ready_at_0815=True, batch_error_count=0),
+        halt_at_decision=False,
+        errors=[],
+        d_ready=True,
+        v_ready=True,
+    )
+    put(db, "decisions", day, dict(data, **changes))
+
+
+def test_intraday_wait_is_informational_until_evening_but_remains_auditable(db, tmp_path, cfg):
+    day = "2026-12-17"
+    valid_morning(db, day)
+    now = datetime.fromisoformat(day + "T10:00:00+09:00")
+    before = db.total_changes
+    result = monitor.export(db, tmp_path, cfg, now=now)
+    assert result["status"] == "AWAITING_CLOSE"
+    assert result["messages"] == result["active_alerts"] == []
+    assert result["close_wait"]["code"] == "VALUATION_PENDING"
+    assert result["latest"]["nav"] is None
+    assert read(tmp_path, "alerts")[0]["code"] == "VALUATION_PENDING"
+    assert read(tmp_path, "daily")[0]["nav"] == ""
+    for at in (now.replace(hour=22), now.replace(day=18)):
+        overdue = monitor.export(db, tmp_path, cfg, now=at)
+        assert overdue["status"] == "ATTENTION"
+        assert overdue["active_alerts"] == [result["close_wait"]]
+        assert overdue["messages"] == [result["close_wait"]["message"]]
+    assert db.total_changes == before
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(prospective=False),
+        dict(errors=[{"reason": "input_failed"}]),
+        dict(gate=dict(jsf_ready_at_0815=False, batch_error_count=0)),
+        dict(gate=dict(jsf_ready_at_0815=True, batch_error_count=1)),
+        dict(halt_at_decision=True),
+        dict(recorded_at="2026-12-17T09:00:00+09:00"),
+        dict(recorded_at=None),
+        dict(v_ready=False),
+    ],
+)
+def test_impaired_decision_is_not_a_routine_wait(db, tmp_path, cfg, changes):
+    day = "2026-12-17"
+    valid_morning(db, day, **changes)
+    now = datetime.fromisoformat(day + "T10:00:00+09:00")
+    result = monitor.export(db, tmp_path, cfg, now=now)
+    assert result["status"] == "ATTENTION"
+    assert any(a["code"] == "VALUATION_PENDING" for a in result["active_alerts"])
+
+
+def test_intraday_review_and_parallel_cost_alert_are_not_silenced(db, tmp_path, cfg):
+    day = "2026-12-17"
+    close(db, "2026-12-16", [fill(px=1010)])
+    valid_morning(db, day)
+    now = datetime.fromisoformat(day + "T10:00:00+09:00")
+    result = monitor.export(db, tmp_path, cfg, now=now)
+    assert result["status"] == "ATTENTION" and result["messages"]
+    assert {a["code"] for a in result["active_alerts"]} == {"COST_50BP"}
+    put(db, "reviews", day, dict(reason="board_missing", orders=[]))
+    result = monitor.export(db, tmp_path, cfg, now=now)
+    assert "board_missing" in result["messages"]
+    assert result["latest"]["valuation_status"] == "PENDING_REVIEW"
 
 
 def test_awaiting_close_and_confirmed_no_trades_are_distinct(db, tmp_path, cfg):

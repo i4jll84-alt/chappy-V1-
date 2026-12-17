@@ -164,6 +164,59 @@ def test_actual_dashboard_shows_only_e_and_ignores_old_morning_and_native_rows(p
         window.destroy()
 
 
+def test_close_wait_does_not_ring_or_warn_but_expires_without_new_files(project, monkeypatch):
+    from trading_system.research.plan_e_v2 import active
+
+    current = NOW
+    monkeypatch.setattr(
+        active,
+        "datetime",
+        type("Clock", (datetime,), {"now": classmethod(lambda cls, tz: current)}),
+    )
+    receipt(project)
+    book, out = store.roots(project)
+    batch = json.loads((book / "batch-status.json").read_bytes())
+    batch.update(jsf_ready_at_0815=True, gate_errors=0)
+    save(book / "batch-status.json", batch)
+    wait = dict(trade_date=DAY, code="VALUATION_PENDING", message="引け評価待ち。")
+    report = dict(
+        close_wait=wait,
+        latest=dict(trade_date=DAY, valuation_status="AWAITING_CLOSE"),
+        messages=[],
+    )
+    save(out / "monitor_status.json", report)
+    bells = []
+    monkeypatch.setattr(tk.Misc, "bell", lambda self: bells.append(1))
+    window = create_window(tk)
+    window.withdraw()
+    try:
+        view = plan_dashboard.PlanDashboard(ttk.Notebook(window), project, lambda _: False)
+        window.update_idletasks()
+        assert not view.warnings and not bells
+        assert view.accounts.set("E", "state") == "引け評価待ち"
+        assert "引け評価待ち" in view.account_detail("E", "plan")
+        assert "要確認" not in view.banner.cget("text")
+        current = NOW.replace(hour=21, minute=59)
+        view.refresh()
+        assert not view.warnings
+        current = NOW.replace(hour=22, minute=0)
+        view.refresh()
+        assert "E" in view.warnings and len(bells) == 1
+        assert "要確認 1口座" in view.banner.cget("text")
+        view.refresh()
+        assert len(bells) == 1
+        current = NOW
+        save(out / "monitor_status.json", dict(report, messages=["費用警告"]))
+        view.refresh()
+        assert "費用警告" in view.warnings["E"]
+        assert "引け評価待ち" not in view.warnings["E"]
+        save(book / "batch-status.json", dict(batch, next_entry="2026-12-09"))
+        view.refresh()
+        assert "引け評価待ち" in view.warnings["E"]
+    finally:
+        window.destroy()
+
+
 def test_e_view_survives_missing_saved_summary_and_registry_without_ab_fallback(project):
     root = project / "data/plan-forward"
     (root / "summary.json").unlink()

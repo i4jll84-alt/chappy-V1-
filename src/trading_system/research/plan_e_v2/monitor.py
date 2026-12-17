@@ -10,10 +10,14 @@ import csv
 import io
 import json
 import math
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from trading_system.plan_schedule import EVENING_CHECK
 from trading_system.storage.store import atomic_write
+
+JST = ZoneInfo("Asia/Tokyo")
 
 DAILY = """trade_date valuation_status review_reason nav cash investment_ratio cash_ratio
     d_position_count v_position_count d_market_value v_market_value drawdown_pct
@@ -248,7 +252,37 @@ def _alert(day, severity, code, scope, value, threshold, message):
     )
 
 
-def export(db, out, cfg):
+def before_evening(day, now):
+    local = now.astimezone(JST)
+    return day == local.date().isoformat() and time(8, 15) <= local.time() < EVENING_CHECK
+
+
+def routine_wait(latest, decision, now):
+    """Only a verified, timely decision can make today's unvalued close routine."""
+    day = latest["trade_date"]
+    if latest["valuation_status"] != "AWAITING_CLOSE" or not before_evening(day, now):
+        return False
+    try:
+        recorded = datetime.fromisoformat(decision["recorded_at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if recorded.tzinfo is None or recorded > now:
+        return False
+    stamp = recorded.astimezone(JST)
+    return (
+        stamp.date().isoformat() == day == decision.get("target")
+        and time(8, 15) <= stamp.time() < time(9)
+        and decision.get("prospective") is True
+        and decision.get("d_ready") is True
+        and decision.get("v_ready") is True
+        and decision.get("halt_at_decision") is False
+        and decision.get("errors") == []
+        and latest["jsf_ready_at_0815"] is True
+        and decision["gate"].get("batch_error_count") == 0
+    )
+
+
+def export(db, out, cfg, *, now=None):
     """Rebuild four CSVs and monitor_status.json; perform no ledger mutations.
 
     Caller holds the account's writer lock to obtain a consistent source view.
@@ -584,9 +618,17 @@ def export(db, out, cfg):
                     "明示再開済み。開始来DDは警戒水準のため点検を継続。",
                 )
             )
+    # Keep the full CSV audit. Separate only the routine wait from actionable notices.
+    latest = daily[-1] if daily else None
+    wait = None
+    if latest and routine_wait(latest, decisions.get(latest_day, {}), now or datetime.now(JST)):
+        wait = next((a for a in active if a["code"] == "VALUATION_PENDING"), None)
+        active = [a for a in active if a is not wait]
+    status = "EMPTY" if not days else "ATTENTION" if active else "OK"
     result = dict(
-        status="EMPTY" if not days else "ATTENTION" if active else "OK",
-        latest=daily[-1] if daily else None,
+        status="AWAITING_CLOSE" if wait and not active else status,
+        latest=latest,
+        close_wait=wait,
         active_alerts=active,
         messages=[a["message"] for a in active],
         paths=paths,

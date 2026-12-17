@@ -84,6 +84,19 @@ def screen(tmp_path, monkeypatch):
         launcher.vendor_executor.shutdown()
 
 
+def test_morning_coverage_counts_only_e_accounts_and_keeps_missing_receipts(screen):
+    _, view, plans = screen
+    plans["F"] = dict(adapter="plan_f", status="waiting_close", display_name="F")
+    view.refresh()
+    view.morning = dict(plans={key: {"state": "recorded"} for key in plans})
+    view.update_panels()
+    assert "プランE 08:15の判定　記録 4 / 4 口座" in view.toggles["morning"].cget("text")
+    del view.morning["plans"]["E_v3"]
+    view.update_panels()
+    assert "記録 3 / 4 口座" in view.toggles["morning"].cget("text")
+    assert "F" in view.accounts.get_children()
+
+
 def test_rows_open_with_one_click_and_keep_live_values(screen):
     w, v, plans = screen
     assert not v.detail_open

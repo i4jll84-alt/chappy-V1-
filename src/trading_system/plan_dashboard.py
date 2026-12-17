@@ -155,7 +155,9 @@ def account_line(plan):
     state = display_status(plan)
     decision = plan.get("decision_status") or plan.get("decision_state")
     label = STATUS_LABELS.get(state, state)
-    if state == "waiting_close" and decision == "ready":
+    if state == "waiting_close" and plan.get("close_wait"):
+        label = "引け評価待ち"
+    elif state == "waiting_close" and decision == "ready":
         label = "寄付候補確定" if plan.get("picks") else "判定済・候補0"
     elif state == "ready" and plan.get("candidates") == 0:
         label = "判定済・候補0"
@@ -1297,18 +1299,19 @@ class PlanDashboard:
 
     def update_panels(self):
         evidence = self.morning.get("plans", {})
+        # Plan F has a separate decision schedule and does not write an 08:15 E receipt.
+        expected = [key for key, *_ in SPECS if key in self.plans]
         recorded = sum(
-            p.get("state") == "recorded"
-            for k, p in evidence.items()
-            if k in self.plans and isinstance(p, dict)
+            isinstance(evidence.get(key), dict) and evidence[key].get("state") == "recorded"
+            for key in expected
         )
-        summary = (
-            f"記録 {recorded} / {len(self.plans)} 口座"
-            if self.e_only and self.plans
-            else "判定根拠を表示"
+        morning = (
+            f"プランE 08:15の判定　記録 {recorded} / {len(expected)} 口座"
+            if self.e_only and expected
+            else "08:15の判定　　 判定根拠を表示"
         )
         for name, text in (
-            ("morning", f"08:15の判定　　 {summary}"),
+            ("morning", morning),
             ("night", f"夜間処理　　 {self.night_summary}"),
         ):
             active = self.open_panel == name
@@ -1447,6 +1450,8 @@ class PlanDashboard:
                 "\n08:15 日証金　"
                 + {True: "確認済み", False: "不足・D新規見送り", None: "未観測"}[jsf]
             )
+            if plan.get("close_wait"):
+                summary += "\n" + plan["close_wait"]
             if plan.get("alerts"):
                 summary += "\n" + "\n".join(plan["alerts"])
         if plan.get("adapter") == CAP_ADAPTER:

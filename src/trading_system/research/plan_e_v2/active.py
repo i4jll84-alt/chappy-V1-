@@ -7,6 +7,7 @@ from datetime import datetime
 
 from .. import plan_e_sor as sor
 from . import forward, store
+from .monitor import before_evening
 
 
 def present(project):
@@ -69,7 +70,8 @@ def status(project, *, store=store, identity=None):
             execution_model="rakuten_rss_paper",
         )
     )
-    if sor.active(datetime.now(forward.JST).date().isoformat()):
+    now = datetime.now(forward.JST)
+    if sor.active(now.date().isoformat()):
         row.update(
             name=row["name"].replace("楽天RSS", "三菱UFJ・SOR模擬"), execution_model=sor.MODEL
         )
@@ -129,6 +131,22 @@ def status(project, *, store=store, identity=None):
             monitor = json.loads((out / "monitor_status.json").read_bytes())
             row["monitor"] = monitor.get("latest")
             row["alerts"] = monitor.get("messages", [])
+            # A window can stay open past the deadline without another export.
+            if wait := monitor.get("close_wait"):
+                latest = row["monitor"] or {}
+                if (
+                    wait["code"] == "VALUATION_PENDING"
+                    and latest.get("valuation_status") == "AWAITING_CLOSE"
+                    and row.get("status") == "waiting_close"
+                    and row.get("next_entry") == latest.get("trade_date") == wait["trade_date"]
+                    and not row.get("first_unresolved")
+                    and row.get("gate_errors") == 0
+                    and row.get("jsf_ready_at_0815") is True
+                    and before_evening(wait["trade_date"], now)
+                ):
+                    row["close_wait"] = wait["message"]
+                else:
+                    row["alerts"].append(wait["message"])
         if row.get("first_unresolved"):
             row["issue"] = "照合待ち " + row["first_unresolved"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
