@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 from datetime import date, datetime, time, timedelta
+from importlib import import_module
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -215,20 +216,28 @@ def validate_pdf(response):
         return None
     if response.status_code != 200:
         raise Halt("disclosures_pdf_http_error")
-    body = response.content
+    return _validate_pdf_body(
+        response.content,
+        response.headers.get("content-type"),
+        response.headers.get("x-attribution"),
+    )
+
+
+def _validate_pdf_body(body, content_type, header):
     if (
-        response.headers.get("content-type", "").split(";", 1)[0].lower() != "application/pdf"
+        (content_type or "").split(";", 1)[0].lower() != "application/pdf"
         or not body.startswith(b"%PDF-")
         or b"%%EOF" not in body[-1024:]
     ):
         raise Halt("disclosures_pdf_format_invalid")
     try:
         reader = PdfReader(io.BytesIO(body), strict=True)
-        if reader.is_encrypted or not reader.pages:
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise Halt("disclosures_pdf_unreadable")
+        if not reader.pages:
             raise Halt("disclosures_pdf_unreadable")
     except (PyPdfError, ValueError, OSError) as exc:
         raise Halt("disclosures_pdf_unreadable") from exc
-    header = response.headers.get("x-attribution")
     try:
         attribution = json.loads(unquote(header)) if header else None
     except (ValueError, TypeError) as exc:
@@ -272,6 +281,9 @@ class Archive:
               doc_id TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(doc_id,code));
             CREATE TABLE IF NOT EXISTS bodies(
               doc_id TEXT PRIMARY KEY, body BLOB NOT NULL, receipt TEXT NOT NULL, error TEXT);
+            CREATE TABLE IF NOT EXISTS pdf_revalidations(
+              doc_id TEXT PRIMARY KEY, validated_at TEXT NOT NULL,
+              original_receipt TEXT NOT NULL, original_error TEXT NOT NULL);
         """)
         old = self.db.execute("SELECT value FROM meta WHERE key='manifest'").fetchone()
         if old is None:
@@ -456,6 +468,51 @@ class Archive:
             )
         return failure
 
+    def revalidate_quarantined_pdfs(self, phase):
+        """Recover verified archived PDFs without requesting or replacing the raw bytes."""
+        recovered = set()
+        with self.db:
+            rows = self.db.execute(
+                "SELECT b.doc_id,b.body,b.receipt,b.error FROM documents d "
+                "JOIN bodies b USING(doc_id) WHERE d.phase=? AND d.state='quarantined' "
+                "AND b.error='disclosures_pdf_unreadable'",
+                (phase,),
+            )
+            for doc_id, body, original_receipt, error in rows:
+                receipt = json.loads(original_receipt)
+                if (
+                    receipt.get("http_status") != 200
+                    or receipt.get("doc_id") != doc_id
+                    or receipt.get("manifest_sha256") != self.pin
+                    or receipt.get("sha256") != hashlib.sha256(body).hexdigest()
+                ):
+                    raise Halt("disclosures_pdf_archive_identity_mismatch")
+                try:
+                    attribution = _validate_pdf_body(
+                        body, receipt.get("content_type"), receipt.get("attribution_header")
+                    )
+                except Halt:
+                    continue
+                validated_at = now().isoformat()
+                self.db.execute(
+                    "INSERT INTO pdf_revalidations VALUES(?,?,?,?)",
+                    (doc_id, validated_at, original_receipt, error),
+                )
+                receipt.update(attribution=attribution, revalidated_at=validated_at)
+                self.db.execute(
+                    "UPDATE bodies SET receipt=?,error=NULL WHERE doc_id=?",
+                    (json.dumps(receipt), doc_id),
+                )
+                self.db.execute("UPDATE documents SET state='complete' WHERE doc_id=?", (doc_id,))
+                recovered.add(doc_id)
+            key = "failure_streak:" + phase
+            row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            if row is not None:
+                streak = json.loads(row[0])
+                if streak["error"] == "disclosures_pdf_unreadable" and streak["item"] in recovered:
+                    self.db.execute("DELETE FROM meta WHERE key=?", (key,))
+        return len(recovered)
+
     def failure_streak(self, phase, failure=None, item=None):
         """Persist the systemic-error stop across batch limits and later runs."""
         key = "failure_streak:" + phase
@@ -551,6 +608,12 @@ def run(project, root, max_requests=950, phase="disclosure_list", deadline=None)
         try:
             manifest = prepare(project, root)
             archive = Archive(root, manifest)
+            if phase != PHASES[0]:
+                try:
+                    import_module("cryptography.hazmat.primitives.ciphers")
+                except ImportError as exc:
+                    raise Halt("disclosures_pdf_crypto_dependency_missing") from exc
+                report["revalidated"] = archive.revalidate_quarantined_pdfs(phase)
             archive.failure_streak(phase)
             if phase == PHASES[0] and now() < _aware(manifest["listing_not_before"]):
                 raise Halt("disclosures_listing_redistribution_wait")

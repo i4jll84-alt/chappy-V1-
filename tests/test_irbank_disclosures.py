@@ -47,11 +47,13 @@ def listing(code="7203", rows=None, cursor=None, status=200):
     )
 
 
-def pdf(status=200):
+def pdf(status=200, *, password=None):
     if status != 200:
         return httpx.Response(status, json={"error": {"code": "not_found"}})
     writer, output = PdfWriter(), io.BytesIO()
     writer.add_blank_page(width=200, height=200)
+    if password is not None:
+        writer.encrypt(password, algorithm="AES-256")
     writer.write(output)
     attribution = {"source_label": "金融庁 EDINET / TDnet", "license_note": "test"}
     return httpx.Response(
@@ -122,6 +124,60 @@ def test_resume_starts_at_pending_job_and_never_rescans_completed_pages(setup):
     assert third["state"] == "complete" and third["requests_this_run"] == 0
     assert len(FakeClient.calls) == 2
     assert all(call[1] == {"from": m.START, "to": m.END, "limit": 100} for call in FakeClient.calls)
+
+
+def test_revalidate_encrypted_archive_and_resume_without_refetch(setup, monkeypatch):
+    root, _ = setup
+    assert m.run(root, root)["state"] == "complete"
+    original = m.validate_pdf
+
+    def reject_encrypted(response):
+        raise m.Halt("disclosures_pdf_unreadable")
+
+    monkeypatch.setattr(m, "validate_pdf", reject_encrypted)
+    FakeClient.responses = [pdf(password="")]
+    FakeClient.allowance = 1
+    rejected = m.run(root, root, phase=m.PHASES[1])
+    assert rejected["quarantined"] == 1 and rejected["remaining"] == 1
+    doc_id = FakeClient.calls[-1][0].split("/")[1]
+    with sqlite3.connect(root / "disclosures/archive.sqlite") as db:
+        body, old_receipt = db.execute(
+            "SELECT body,receipt FROM bodies WHERE doc_id=?", (doc_id,)
+        ).fetchone()
+        db.execute(
+            "UPDATE meta SET value=? WHERE key=?",
+            (
+                json.dumps({"count": 3, "error": "disclosures_pdf_unreadable", "item": doc_id}),
+                "failure_streak:" + m.PHASES[1],
+            ),
+        )
+    monkeypatch.setattr(m, "validate_pdf", original)
+    FakeClient.responses = [pdf(password="")]
+    resumed = m.run(root, root, phase=m.PHASES[1])
+    assert resumed["state"] == "complete" and resumed["revalidated"] == 1
+    assert resumed["valid_complete"] == 2 and resumed["requests_this_run"] == 1
+    assert FakeClient.calls[-1][0] != FakeClient.calls[-2][0]
+    with sqlite3.connect(root / "disclosures/archive.sqlite") as db:
+        actual, new_receipt = db.execute(
+            "SELECT body,receipt FROM bodies WHERE doc_id=?", (doc_id,)
+        ).fetchone()
+        audit = db.execute(
+            "SELECT original_receipt FROM pdf_revalidations WHERE doc_id=?", (doc_id,)
+        ).fetchone()
+    assert actual == body and audit == (old_receipt,)
+    assert json.loads(new_receipt)["retrieved_at"] == json.loads(old_receipt)["retrieved_at"]
+    repeat = m.run(root, root, phase=m.PHASES[1])
+    assert repeat["revalidated"] == 0 and repeat["requests_this_run"] == 0
+
+
+def test_pdf_requires_readable_pages_and_attribution_even_with_empty_password():
+    assert m.validate_pdf(pdf(password=""))["license_note"] == "test"
+    with pytest.raises(m.Halt, match="disclosures_pdf_unreadable"):
+        m.validate_pdf(pdf(password="fixture requires a password"))
+    response = pdf(password="")
+    del response.headers["x-attribution"]
+    with pytest.raises(m.Halt, match="disclosures_pdf_attribution_missing"):
+        m.validate_pdf(response)
 
 
 def test_cursor_resume_preserves_conditions_and_validates_cross_page_order(setup):
