@@ -551,9 +551,11 @@ def _number(value):
     return float(value) if value is not None and pd.notna(value) and math.isfinite(value) else None
 
 
-def _d_screen(frame, today, previous, state, cfg, off, blocked, ex_codes):
+def _d_screen(frame, today, previous, state, cfg, off, blocked, ex_codes, *, audit=None):
     raw = _d_raw(frame, cfg)
-    orders, counts = _d_orders(raw, today, previous, state, cfg, off, blocked, ex_codes)
+    orders, counts = _d_orders(
+        raw, today, previous, state, cfg, off, blocked, ex_codes, audit=audit
+    )
     valid = frame.loc[frame.Close.gt(0) & np.isfinite(frame.Close), "Code"]
     counts["jsf_matched_count"] = len(set(valid) & set(today.Code) & set(previous.Code))
     return orders, counts
@@ -575,7 +577,7 @@ def _d_raw(frame, cfg):
     ].copy()
 
 
-def _d_orders(raw, today, previous, state, cfg, off, blocked, ex_codes):
+def _d_orders(raw, today, previous, state, cfg, off, blocked, ex_codes, *, audit=None):
     d = cfg["d"]
     cols = ["Code", "MarginLoan", "StockLoan"]
     if today.Code.duplicated().any() or previous.Code.duplicated().any():
@@ -588,19 +590,40 @@ def _d_orders(raw, today, previous, state, cfg, off, blocked, ex_codes):
         "Code",
     ]
     candidate = raw.loc[raw.Code.isin(good) & ~raw.Code.isin(blocked | ex_codes)]
+    excluded = {}
+    if audit is not None:
+        paired, allowed, public_block = set(pair.Code), set(good), blocked | ex_codes
+        for code in raw.Code:
+            if code in public_block:
+                excluded[code] = ["corporate_restriction"]
+            elif code not in paired:
+                excluded[code] = ["missing_jsf_pair"]
+            elif code in restrict:
+                excluded[code] = ["jsf_restriction"]
+            elif code not in allowed:
+                excluded[code] = ["jsf_net_loan_increased"]
     candidate = candidate.sort_values(["RSI5", "Turnover", "Code"], ascending=[True, False, True])
     factor = d["headwind_factor"] if off else 1
     held = {p["code"] for p in state["positions"] if p["strategy"] == "D"}
     orders = []
     for row in candidate.itertuples():
         if row.Code in held:
+            excluded[row.Code] = ["already_held"]
             continue
         limit = math.floor(row.Close * d["limit_mult"])
         unit = limit * cfg["lot"]
-        lots = min(
-            math.floor(d["position_cap"] * factor / unit),
-            math.floor(d["risk_cap"] * factor / (row.ATR14 * d["stop_atr"] * cfg["lot"])),
-        )
+        position_lots = math.floor(d["position_cap"] * factor / unit)
+        risk_lots = math.floor(d["risk_cap"] * factor / (row.ATR14 * d["stop_atr"] * cfg["lot"]))
+        lots = min(position_lots, risk_lots)
+        if lots <= 0 and audit is not None:
+            excluded[row.Code] = [
+                reason
+                for cap, reason in (
+                    (position_lots, "below_position_lot"),
+                    (risk_lots, "below_risk_lot"),
+                )
+                if cap <= 0
+            ]
         if lots > 0:
             shares = lots * cfg["lot"]
             orders.append(
@@ -612,6 +635,8 @@ def _d_orders(raw, today, previous, state, cfg, off, blocked, ex_codes):
                     reserve=limit * shares * (1 + cfg["fee_rate"]) + cfg["fee_fixed"],
                 )
             )
+    if audit is not None:
+        audit.extend(dict(code=code, reasons=excluded.get(code, [])) for code in sorted(raw.Code))
     return orders, dict(
         d_raw_signal_count=len(raw),
         jsf_matched_count=len(set(raw.Code) & set(pair.Code)),

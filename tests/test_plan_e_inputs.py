@@ -142,6 +142,38 @@ def test_d_atr_floor_headwind_and_held_exclusion():
     )[0]
 
 
+def test_d_candidate_audit_accounts_for_each_raw_signal():
+    codes = ("11110", "22220", "33330", "44440", "55550", "66660", "77770")
+    f = market(codes)
+    f.loc[f.Code.eq("55550"), ["Close", "ATR14"]] = [7000, 1000]
+    today = credit(codes)
+    today.loc[today.Code.eq("11110"), "MarginLoan"] += 100
+    today.loc[today.Code.eq("22220"), "Restriction"] = "申込停止"
+    previous = credit(tuple(code for code in codes if code != "33330"))
+    audit = []
+    orders, _ = e._d_screen(
+        f,
+        today,
+        previous,
+        state([dict(strategy="D", code="44440")]),
+        CFG,
+        True,
+        {"66660"},
+        set(),
+        audit=audit,
+    )
+    assert [row["code"] for row in orders] == ["77770"]
+    assert {row["code"]: row["reasons"] for row in audit} == {
+        "11110": ["jsf_net_loan_increased"],
+        "22220": ["jsf_restriction"],
+        "33330": ["missing_jsf_pair"],
+        "44440": ["already_held"],
+        "55550": ["below_position_lot", "below_risk_lot"],
+        "66660": ["corporate_restriction"],
+        "77770": [],
+    }
+
+
 @pytest.mark.parametrize("size", [199, 200])
 def test_topix_requires_real_200_sessions(size):
     days = pd.bdate_range(end=SIGNAL, periods=200).strftime("%Y-%m-%d").tolist()

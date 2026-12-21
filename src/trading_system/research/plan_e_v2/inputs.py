@@ -213,7 +213,12 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
         if source.calendar(signal, target) != [signal, target]:
             raise ValueError("signal_target_not_adjacent_sessions")
         frame = shared._features(bars, sessions, master)
-        gate["d_raw_signal_count"] = len(_d_raw(frame, cfg))
+        raw = _d_raw(frame, cfg)
+        gate["d_raw_signal_count"] = len(raw)
+        if morning:
+            out["d_candidate_audit"] = [
+                dict(code=code, reasons=["input_unconfirmed"]) for code in sorted(raw.Code)
+            ]
         gate["v_rebalance_day"] = (
             int(signal[5:7]) in cfg["v"]["months"] and signal[:7] != target[:7]
         )
@@ -287,6 +292,7 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
             _credit_sufficiency(bars, today, previous, signal, sessions[-2], refs)
             gate["jsf_ready_at_0815"] = True
             if public_ok and gate["regime_headwind"] is not None:
+                audit = []
                 orders, counts = _d_screen(
                     frame,
                     today,
@@ -296,10 +302,11 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
                     gate["regime_headwind"],
                     blocked | manifest_exclusions,
                     ex_codes,
+                    audit=audit,
                 )
                 counts.pop("jsf_matched_count", None)
                 gate.update(counts)
-                out.update(d_orders=orders, d_ready=True)
+                out.update(d_orders=orders, d_ready=True, d_candidate_audit=audit)
         except ERRORS as exc:
             gate["jsf_ready_at_0815"] = False
             failed("D", exc)

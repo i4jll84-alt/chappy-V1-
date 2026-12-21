@@ -228,6 +228,29 @@ def saved_evening_work(project, now, recovery):
     return f"{target} の記録　　日足 {daily_text}　　引け処理 {evening_text}"
 
 
+D_CANDIDATE_REASONS = {
+    "already_held": "保有済み・買い増し禁止",
+    "below_position_lot": "100株が銘柄別の投資上限超過",
+    "below_risk_lot": "100株が予定損失上限超過",
+    "corporate_restriction": "企業行動・取引所制限",
+    "jsf_restriction": "日証金の制限措置",
+    "jsf_net_loan_increased": "日証金の融資残－貸株残が増加",
+    "missing_jsf_pair": "当該銘柄の日証金2日分が不足",
+    "input_unconfirmed": "必要データ未確認",
+    "prior_account_unreconciled": "前営業日の引け残高が未確定",
+    "missed_preopen": "寄り前の判定が締切に間に合わず",
+    "drawdown_halt": "DD停止",
+    "headwind": "TOPIXが200日線を下回り新規停止",
+    "unknown_regime": "TOPIXの相場条件を確認できず",
+    "prior_maintenance_below_100": "前営業日の信用維持率で見送り",
+    "credit_calendar_missing": "信用取引のカレンダー未確認",
+    "standard_margin_ineligible_or_unconfirmed": "制度信用対象外または未確認",
+    "margin_evidence_unavailable": "信用取引の必要データ未確認",
+    "funding_not_available": "現物・信用の買付余力の条件に届かず",
+    "opening_buying_power": "寄付前の買付余力が100株未満",
+}
+
+
 def plan_e_morning(root, day, key="E"):
     """Read this session's E receipt; never borrow an old multi-account report."""
     from importlib import import_module
@@ -323,6 +346,7 @@ def plan_e_morning(root, day, key="E"):
                 decision_at=doc["recorded_at"],
                 source_note=note,
                 jsf_ready_at_0815=ready,
+                d_candidate_audit=doc.get("d_candidate_audit", []),
                 candidate_count=sum(counts.values())
                 if all(v is not None for v in counts.values())
                 else None,
@@ -445,6 +469,14 @@ def needs_preopen_retry(plans, receipt, day):
             continue
         has_target = target == day or receipt.get("next_session") == day
         if has_target and state in pending:
+            return True
+        if (
+            has_target
+            and p.get("adapter") in ADAPTERS
+            and state == "needs_review"
+            and (unresolved := p.get("first_unresolved"))
+            and unresolved < day
+        ):
             return True
         if target == day and state == "waiting_signal":
             return True
@@ -1450,6 +1482,15 @@ class PlanDashboard:
                 "\n08:15 日証金　"
                 + {True: "確認済み", False: "不足・D新規見送り", None: "未観測"}[jsf]
             )
+            for candidate in (
+                evidence.get("d_candidate_audit", []) if isinstance(evidence, dict) else []
+            ):
+                reasons = "、".join(
+                    D_CANDIDATE_REASONS.get(reason, f"信用規制（{reason}）")
+                    for reason in candidate["reasons"]
+                )
+                code = candidate["code"]
+                summary += f"\nD候補 {code[:4]}　{reasons or '寄付前の買付条件を通過'}"
             if plan.get("close_wait"):
                 summary += "\n" + plan["close_wait"]
             if plan.get("alerts"):

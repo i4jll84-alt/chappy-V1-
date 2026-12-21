@@ -12,7 +12,7 @@ from test_plan_e_execution import bar, order
 from test_plan_e_sor import DAY, archive, at, metadata
 
 from trading_system import plan_e_accounts as accounts
-from trading_system import plan_forward, plan_holdings
+from trading_system import plan_forward, plan_holdings, plan_schedule
 from trading_system.research import forward_report_data as data
 from trading_system.research import plan_e_sor_capture as capture
 from trading_system.research import shared_c_inputs
@@ -89,6 +89,102 @@ def test_four_accounts_independent_capture_and_name(project, monkeypatch):
     (store.roots(project)[0] / "STOP").touch()
     assert active.scheduled(project, now=at("08:25:00"))["status"] == "operator_stop"
     assert "3003" not in capture.targets(project, DAY)[0]
+
+
+@pytest.mark.parametrize("recovery", ["saturday", "monday", "retry_before_open", "after_open"])
+def test_all_four_accounts_recover_friday_before_next_buy(project, monkeypatch, recovery):
+    thursday, friday, saturday, monday, tuesday = (
+        "2026-12-17",
+        "2026-12-18",
+        "2026-12-19",
+        "2026-12-21",
+        "2026-12-22",
+    )
+    monkeypatch.setattr(common, "calendar", lambda *_: [SEED, thursday, friday, monday, tuesday])
+    attempts = []
+    ready = False
+    cap_store = import_module("trading_system.research.plan_e_v3_cap980.store")
+    monkeypatch.setattr(
+        cap_store,
+        "calendar_days",
+        lambda *_args, **_kwargs: (
+            {
+                friday: "1",
+                saturday: "0",
+                "2026-12-20": "0",
+                monday: "1",
+                tuesday: "1",
+                "2026-12-23": "1",
+            },
+            [{"dataset": "fixture_calendar"}],
+        ),
+    )
+
+    def prepared(project, signal, target, cutoff, old, cfg):
+        assert cutoff == common.stamp(target, 8, 15)
+        doc = decision()
+        if target == friday:
+            doc["d_orders"] = []
+        doc["d_candidate_audit"] = [{"code": o["code"], "reasons": []} for o in doc["d_orders"]]
+        return doc
+
+    close_day = common.close_day
+
+    def settle(project, db, doc, old, now, cfg, **kwargs):
+        assert doc["target"] == friday
+        attempts.append((now.date().isoformat(), doc["recorded_at"]))
+        if not ready:
+            return False
+        return close_day(project, db, doc, old, now, cfg, **kwargs)
+
+    monkeypatch.setattr(common, "close_day", settle)
+    for _, package, filename, _ in accounts.SPECS:
+        copyfile(ROOT / "config" / filename, project / "config" / filename)
+        module = import_module("trading_system.research." + package)
+        journal = import_module(module.__name__ + ".store")
+        reader = import_module(module.__name__ + ".inputs")
+        monkeypatch.setattr(reader, "prepare", prepared)
+        book, _ = journal.roots(project)
+        with closing(journal.connect(book, journal.config(project))) as db, db:
+            journal.write_state(db, dict(journal.get_state(db), last_mark=thursday))
+
+    accounts.scheduled(project, now=common.stamp(friday, 8, 15))
+    assert not attempts
+    if recovery == "saturday":
+        ready = True
+        assert (
+            plan_schedule.run_scheduled_close(project, now=common.stamp(saturday, 7, 36))["state"]
+            == "weekend"
+        )
+        assert [day for day, _ in attempts] == [saturday] * 4
+        plan_schedule.run_scheduled_close(project, now=common.stamp(saturday, 7, 50))
+    elif recovery in ("retry_before_open", "after_open"):
+        result = accounts.scheduled(project, now=common.stamp(monday, 8, 15))
+        assert all(
+            row["d_candidates"] == 0 and row["last_mark"] == thursday for row in result.values()
+        )
+    ready = True
+    hour, minute = (9, 1) if recovery == "after_open" else (8, 24)
+    result = accounts.scheduled(project, now=common.stamp(monday, hour, minute))
+    assert all(row["last_mark"] == friday for row in result.values()), result
+    for _, package, _, _ in accounts.SPECS:
+        journal = import_module("trading_system.research." + package + ".store")
+        with closing(journal.connect(journal.roots(project)[0], journal.config(project))) as db:
+            assert db.execute("SELECT day FROM closes").fetchall() == [(friday,)]
+            prior = common.event(db, "decisions", friday)
+            assert prior["prospective"] and prior["recorded_at"].startswith(friday)
+            current = common.event(db, "decisions", monday)
+            if recovery == "after_open":
+                assert not current["prospective"] and not current["d_orders"]
+                assert current["d_candidate_audit"][0]["reasons"] == ["prior_account_unreconciled"]
+            else:
+                assert current["prospective"] and len(current["d_orders"]) == 1
+                assert current["d_candidate_audit"][0]["reasons"] == []
+            if recovery == "retry_before_open":
+                assert current["pre_recovery_decision"]["errors"] == [
+                    {"reason": "prior_account_unreconciled"}
+                ]
+    assert all(stamp.startswith(friday) for _, stamp in attempts)
 
 
 @pytest.mark.parametrize("eligible,expected", [(True, "margin"), (False, "skip")])

@@ -109,7 +109,7 @@ def texts(window):
     return "\n".join(parts)
 
 
-def receipt(project, day=DAY, ready=True, prospective=True):
+def receipt(project, day=DAY, ready=True, prospective=True, audit=()):
     book, _ = store.roots(project)
     save(
         book / "sessions" / day / "decision.json",
@@ -124,6 +124,7 @@ def receipt(project, day=DAY, ready=True, prospective=True):
             v_ready=True,
             d_orders=[dict(code="12340")] if ready is True else [],
             v_orders=[dict(code="56780")],
+            d_candidate_audit=list(audit),
             errors=[],
             gate=dict(jsf_ready_at_0815=ready),
         ),
@@ -149,8 +150,9 @@ def test_actual_dashboard_shows_only_e_and_ignores_old_morning_and_native_rows(p
         assert "A0_5" not in texts(window)
         assert "プランA/B/C/D" not in texts(window)
         assert "A：口座記録待ち" not in view.holdings_status.get()
-        receipt(project)
+        receipt(project, audit=[dict(code="99990", reasons=["already_held"])])
         view.refresh()
+        assert "D候補 9999　保有済み・買い増し禁止" in view.detail_text.get("1.0", "end-1c")
         assert "2026-12-10 08:16 JST" in view.morning_label.get()
         assert "日証金 確認済み" in view.plan_proof.get()
         assert "D候補 1" in view.plan_proof.get() and "V候補 1" in view.plan_proof.get()

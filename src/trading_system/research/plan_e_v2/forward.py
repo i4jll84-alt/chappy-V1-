@@ -59,11 +59,16 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
         from . import inputs as input_reader
 
     previous = event(db, "decisions", day)
-    if previous:
-        return previous
     state = journal.get_state(db)
     snap = stamp(day, 8, 15)
     before_open = clock() < stamp(day, 9, 0)
+    if previous and not (
+        before_open
+        and state["last_mark"] == signal
+        and previous.get("prospective") is False
+        and any(e.get("reason") == "prior_account_unreconciled" for e in previous["errors"])
+    ):
+        return previous
     try:
         doc = input_reader.prepare(project, signal, day, snap, state, cfg)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
@@ -120,6 +125,9 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
         doc["errors"].append(
             {"reason": "prior_account_unreconciled" if not fresh_state else "missed_preopen"}
         )
+        # A retry that crossed the open cannot replace the earlier saved decision.
+        if previous:
+            return previous
         doc["d_orders"] = []
         doc["v_orders"] = []
         # A target sealed before the open remains an exit instruction.
@@ -175,9 +183,58 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
             and a["code"] in {p["code"] for p in state["positions"]}
         }
     )
+    record_d_candidate_outcomes(doc, cfg)
     with db:
-        db.execute("INSERT INTO decisions VALUES(?,?)", (day, journal.encoded(doc)))
+        if previous:
+            doc["pre_recovery_decision"] = previous
+            db.execute("UPDATE decisions SET body=? WHERE day=?", (journal.encoded(doc), day))
+        else:
+            db.execute("INSERT INTO decisions VALUES(?,?)", (day, journal.encoded(doc)))
     return doc
+
+
+def record_d_candidate_outcomes(doc, cfg):
+    audit = doc.get("d_candidate_audit", [])
+    if not audit:
+        return
+    orders = {o["code"]: o for o in doc["d_orders"]}
+    margin = {row["code"]: row["reasons"] for row in doc.get("margin_exclusions", [])}
+    errors = {e.get("reason") for e in doc["errors"]}
+    gate = doc["gate"]
+    guard = gate.get("d_margin_guard")
+    if gate.get("regime_headwind") and cfg["d"]["headwind_factor"] == 0:
+        guard = "headwind"
+    for row in audit:
+        code = row["code"]
+        if guard == "headwind":
+            # A zero D allocation trivially produces zero lots in the base filter.
+            row["reasons"] = [
+                reason
+                for reason in row["reasons"]
+                if reason not in {"below_position_lot", "below_risk_lot"}
+            ]
+        if guard:
+            row["reasons"].append(guard)
+        if row["reasons"]:
+            continue
+        if "prior_account_unreconciled" in errors:
+            reason = "prior_account_unreconciled"
+        elif "missed_preopen" in errors:
+            reason = "missed_preopen"
+        elif doc["halt_at_decision"]:
+            reason = "drawdown_halt"
+        elif code in margin:
+            row["reasons"] = margin[code]
+            continue
+        elif gate.get("margin_screen") == "unconfirmed" and code not in orders:
+            reason = "margin_evidence_unavailable"
+        elif code not in orders:
+            reason = "funding_not_available"
+        elif orders[code].get("sor_preopen_max_qty", 1) == 0:
+            reason = "opening_buying_power"
+        else:
+            continue
+        row["reasons"] = [reason]
 
 
 def quarter_close(
@@ -371,51 +428,44 @@ def run(
             }
             dump(book / "sessions" / day / "calendar-review.json", problem)
             return problem
-        if day not in sessions:
-            return {"status": "holiday", "last_mark": state["last_mark"]}
         signal = max(d for d in sessions if d < day)
-        if clock() < stamp(day, 8, 15):
-            return {"status": "waiting_0815", "last_mark": state["last_mark"]}
-        # An earlier board review must not suppress today's real 08:15 observation.
+        # Recover completed sessions before freezing today's decision, including on holidays.
+        while state["last_mark"] < signal:
+            seq = calendar(project, state["last_mark"], clock())
+            nxt = min((d for d in seq if d > state["last_mark"]), default=None)
+            if nxt is None or nxt > signal:
+                raise ValueError("plan_e_recovery_calendar_gap")
+            doc = observe(
+                project,
+                db,
+                state["last_mark"],
+                nxt,
+                clock,
+                cfg,
+                journal=journal,
+                input_reader=input_reader,
+            )
+            dump(book / "sessions" / nxt / "decision.json", doc)
+            if not close_day(
+                project, db, doc, state, clock(), cfg, journal=journal, executor=executor
+            ):
+                break
+            state = publish()
+        if day not in sessions or clock() < stamp(day, 8, 15):
+            return dict(
+                status="needs_review"
+                if state["last_mark"] < signal
+                else ("holiday" if day not in sessions else "waiting_0815"),
+                last_mark=state["last_mark"],
+            )
         today = observe(
             project, db, signal, day, clock, cfg, journal=journal, input_reader=input_reader
         )
         dump(book / "sessions" / day / "decision.json", today)
         if clock() >= stamp(day, 16, 30):
-            # Walk every missing session. Missed mornings never generate retrospective buys.
-            while state["last_mark"] < day:
-                seq = calendar(project, state["last_mark"], clock())
-                nxt = min(d for d in seq if d > state["last_mark"])
-                doc = event(db, "decisions", nxt) or observe(
-                    project,
-                    db,
-                    state["last_mark"],
-                    nxt,
-                    clock,
-                    cfg,
-                    journal=journal,
-                    input_reader=input_reader,
-                )
-                dump(book / "sessions" / nxt / "decision.json", doc)
-                if not close_day(
-                    project, db, doc, state, clock(), cfg, journal=journal, executor=executor
-                ):
-                    if nxt != day:
-                        with db:
-                            db.execute(
-                                "INSERT OR REPLACE INTO reviews VALUES(?,?)",
-                                (
-                                    day,
-                                    journal.encoded(
-                                        {
-                                            "reason": "prior_account_unreconciled",
-                                            "prior": nxt,
-                                            "checked_at": clock().isoformat(),
-                                        }
-                                    ),
-                                ),
-                            )
-                    break
+            if state["last_mark"] == signal and close_day(
+                project, db, today, state, clock(), cfg, journal=journal, executor=executor
+            ):
                 state = journal.get_state(db)
             if state["last_mark"] == day:
                 following = min(d for d in sessions if d > day)
