@@ -239,8 +239,11 @@ def collect(day, settings, refresh=False, *, run_paper=True):
             atomic_write(
                 root / "daily-snapshots" / iso / "last_collection.json", canonical(report).encode()
             )
+    from trading_system.plan_e_preview import collect as plan_e_preview
     from trading_system.research.a0_5 import after_daily
 
+    if day == now.date():
+        plan_e_preview(root.parent.parent)
     paper = after_daily(root.parent.parent, iso)
     if paper is not None:
         report["a0_5"] = paper

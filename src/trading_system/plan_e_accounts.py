@@ -61,6 +61,9 @@ def scheduled(project, *, now=None):
         except Exception as exc:
             # A failed account export must not suppress the other paper account.
             results[key] = dict(status="error", error_type=type(exc).__name__, reason=str(exc))
+    from trading_system.plan_e_preview import collect
+
+    collect(project, now=now)
     return results
 
 

@@ -162,6 +162,29 @@ def test_actual_dashboard_shows_only_e_and_ignores_old_morning_and_native_rows(p
         assert "不足・D新規見送り" in view.plan_proof.get()
         assert "D候補 未観測" in view.plan_proof.get()
         assert "候補 0銘柄" not in view.plan_proof.get()
+        path = project / "data/plan-forward/evening-preview/latest.json"
+        preview = dict(
+            signal="2026-12-09",
+            target=DAY,
+            checked_at="2026-12-09T22:01:00+09:00",
+            state="waiting",
+        )
+        save(path, preview)
+        view.refresh()
+        assert "データ待ち" in view.preview_summary.get()
+        preview.update(state="ready", candidates=[])
+        save(path, preview)
+        view.refresh()
+        assert "0銘柄" in view.preview_summary.get()
+        preview["candidates"] = [dict(code="132A0", name="試験銘柄")]
+        save(path, preview)
+        view.refresh()
+        view.toggle_panel("night")
+        assert "1銘柄" in view.toggles["night"].cget("text")
+        assert view.preview_table.item(view.preview_table.get_children()[0], "values") == (
+            "132A",
+            "試験銘柄",
+        )
     finally:
         window.destroy()
 

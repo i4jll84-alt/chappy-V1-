@@ -16,6 +16,7 @@ from trading_system.plan_e_accounts import (
     performance_value,
     present_specs,
 )
+from trading_system.plan_e_preview import current_preview
 from trading_system.plan_forward import STATUS_LABELS, display_status, include_plan_e
 from trading_system.plan_holdings import HoldingsReader, ordered_accounts, positive
 from trading_system.plan_performance import PROFIT_COLOURS, performance, profit_display, profit_tag
@@ -543,6 +544,7 @@ class PlanDashboard:
         self.detail_open = False
         self.open_panel = None
         self.night_summary = "未確認"
+        self.preview_count = "D改一次候補 データ待ち"
         self.checked = tk.StringVar(master=tab)
         self.schedule_label = tk.StringVar(master=tab)
         self.saved_label = tk.StringVar(master=tab)
@@ -664,6 +666,22 @@ class PlanDashboard:
             ).pack(anchor="w", pady=4)
         rec = ttk.Frame(tab, style="Sheet.TFrame", padding=12)
         self.panels = {"morning": morning_box, "night": rec}
+        self.preview_rows = None
+        self.preview = ttk.Frame(rec, style="Sheet.TFrame")
+        if self.e_only:
+            self.preview.pack(fill="x", pady=(0, 10))
+        self.preview_summary = tk.StringVar(master=tab)
+        ttk.Label(
+            self.preview,
+            textvariable=self.preview_summary,
+            style="Sheet.TLabel",
+            wraplength=720,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+        self.preview_table = self.table(
+            self.preview, [("code", "銘柄コード", 140), ("name", "銘柄名", 390)], height=4
+        )
+        self.preview_table.master.pack_forget()
         self.recovery_label = tk.StringVar(master=tab)
         ttk.Label(
             rec,
@@ -1128,6 +1146,8 @@ class PlanDashboard:
         day = now.date().isoformat()
         expired = now.time() >= time(9)
         proof, proof_issue = morning_check(self.root, day)
+        preview = current_preview(self.project, now) if self.e_only else None
+        self.show_preview(preview)
         values = (
             summary,
             summary_issue,
@@ -1139,6 +1159,7 @@ class PlanDashboard:
             proof,
             proof_issue,
             expired,
+            preview,
         )
         plans = summary.get("plans", {})
         if not isinstance(plans, dict) or not all(isinstance(p, dict) for p in plans.values()):
@@ -1329,6 +1350,31 @@ class PlanDashboard:
             index = (keys.index(current) + 1) % len(keys) if current in keys else 0
             self.choose_account(keys[index])
 
+    def show_preview(self, preview):
+        rows = preview["candidates"] if preview and preview["state"] == "ready" else None
+        self.preview_count = (
+            f"D改一次候補 {len(rows)}銘柄" if rows is not None else "D改一次候補 データ待ち"
+        )
+        line = f"翌営業日の{self.preview_count}"
+        if preview:
+            line = f"{preview['target']} {self.preview_count}（{preview['signal']}引け）"
+        self.preview_summary.set(line + "\n株価条件の速報。日証金などの照合は翌朝08:15以降。")
+        if rows == self.preview_rows:
+            return
+        self.preview_rows = rows
+        self.preview_table.delete(*self.preview_table.get_children())
+        for row in rows or []:
+            code = row["code"]
+            self.preview_table.insert(
+                "",
+                "end",
+                values=(code.removesuffix("0") if len(code) == 5 else code, row.get("name") or "—"),
+            )
+        if rows:
+            self.preview_table.master.pack(fill="x")
+        else:
+            self.preview_table.master.pack_forget()
+
     def update_panels(self):
         evidence = self.morning.get("plans", {})
         # Plan F has a separate decision schedule and does not write an 08:15 E receipt.
@@ -1344,7 +1390,11 @@ class PlanDashboard:
         )
         for name, text in (
             ("morning", morning),
-            ("night", f"夜間処理　　 {self.night_summary}"),
+            (
+                "night",
+                f"夜間処理　　 {self.night_summary}"
+                + (f"\n{self.preview_count}" if self.e_only else ""),
+            ),
         ):
             active = self.open_panel == name
             self.toggles[name].configure(
