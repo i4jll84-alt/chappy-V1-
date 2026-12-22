@@ -1,0 +1,4 @@
+interface:
+  display_name: "個別株｜銘柄選定"
+  short_description: "日本株の候補抽出・ランキングを当時の上場銘柄と利用可能な情報で再現する"
+  default_prompt: "$jp-stock-screen 指定日時の候補と除外理由を当時の情報だけで再現してください。"

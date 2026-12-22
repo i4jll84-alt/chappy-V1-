@@ -1,0 +1,4 @@
+interface:
+  display_name: "個別株｜データ品質"
+  short_description: "日本株の日足・分足・板・開示の欠損、訂正と利用可能時刻を点検する"
+  default_prompt: "$jp-stock-data 指定日の取得記録を監査し、判断時刻に使えない行と理由を示してください。"

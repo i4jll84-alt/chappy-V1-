@@ -1,0 +1,4 @@
+interface:
+  display_name: "個別株｜模擬約定・損切り"
+  short_description: "日本株の寄付・引け・逆指値・ATR・部分約定と売買費用の根拠を照合する"
+  default_prompt: "$jp-stock-execution 損切りの発動条件と模擬約定価格の裏付けを分けて示してください。"

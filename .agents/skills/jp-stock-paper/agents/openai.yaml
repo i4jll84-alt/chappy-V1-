@@ -1,0 +1,4 @@
+interface:
+  display_name: "個別株｜模擬売買の安全点検"
+  short_description: "日本株のペーパー口座でSTOP、重複注文、再起動、信用区分と残高を点検する"
+  default_prompt: "$jp-stock-paper 保存記録から重複注文と再起動時の照合処理を点検してください。"

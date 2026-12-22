@@ -1,0 +1,4 @@
+interface:
+  display_name: "個別株｜バックテスト"
+  short_description: "日本株の売買戦略の検証を設計・監査し、費用控除後の全候補を基準案と比較する"
+  default_prompt: "$jp-stock-backtest 現行プランの検証条件と未来情報の混入を確認し、比較計画を示してください。"

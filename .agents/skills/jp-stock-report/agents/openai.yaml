@@ -1,0 +1,4 @@
+interface:
+  display_name: "個別株｜成績比較"
+  short_description: "日本株の保存済み成績を口座別に集計し、確定損益・時価評価とTOPIX差を照合する"
+  default_prompt: "$jp-stock-report 全口座の確定損益と時価評価を分け、欠測とTOPIXとの差を示してください。"
