@@ -27,9 +27,11 @@ description: "日本株の日足・分足・板・開示の欠損、訂正と利
    日証金などの入力別に公表・提供元更新・取得完了・足確定・利用可能・判断の時刻を分ける。
    公表や更新の不明値はnullのまま。初期PITは取得完了以降に限る。
    後日取得による近似と当時の受領証跡を分ける。
-3. Parquetは `src/trading_system/storage/store.py` の世代別manifestを確認する。
-   現行の `normalized/latest.json` を過去の版とみなさず、世代を混ぜない。
-   同内容の再取得と訂正を区別し、訂正前も残す。
+3. `src/trading_system/storage/store.py` の日足 as_of は対象クエリを指定し、
+   行の available_at と確定ジョブの updated_at＋1秒の遅い方が判断時刻以下かを確認する。
+   最新の確定状態が empty・quality_failed なら旧成功版で埋めない。この秒数を他の入力に流用しない。
+   Parquetは該当世代の manifest.json と行数・SHA256を照合する。現行の `normalized/latest.json`
+   を過去の版とみなさず、世代を混ぜない。同内容の再取得と訂正を区別し、訂正前も残す。
 4. 板と分足は銘柄・市場ごとに利用可能時刻の過去方向で結合する。鮮度、両側数量、購読切替、
    重複・逆順、無約定日の全null、異常欠損、停止、四本値、分割・配当を区別し、自動削除・補完しない。
 5. IRBANKは `docs/irbank-jsf-reconstruction.md` と各実行の時刻名JSONで終了時刻・停止理由・使用枠と

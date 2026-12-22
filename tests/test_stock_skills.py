@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -108,6 +109,25 @@ def test_reject_sync_roots(tmp_path, monkeypatch, name):
         monkeypatch.setenv("OneDriveCommercial", str(project.parent))
     run_cli(project, "--apply", code=2)
     assert not (project / ".agents").exists()
+
+
+@pytest.mark.parametrize("location", ["share", "sync", "custom"])
+def test_reject_location_before_filesystem_lookup(tmp_path, monkeypatch, location):
+    local_project = runpy.run_path(str(SCRIPT))["local_project"]
+    project = {
+        "share": Path("//example.invalid/share/project"),
+        "sync": tmp_path / "OneDrive" / "project",
+        "custom": tmp_path / "custom" / "project",
+    }[location]
+    monkeypatch.setenv("OneDriveConsumer", str(tmp_path / "custom"))
+
+    def unexpected_lookup(path):
+        pytest.fail(f"Unexpected filesystem lookup: {path}")
+
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "lstat", unexpected_lookup)
+        with pytest.raises(ValueError, match="ローカル"):
+            local_project(project)
 
 
 @pytest.mark.parametrize("ancestor", [True, False])

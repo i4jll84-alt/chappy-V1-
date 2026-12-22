@@ -61,9 +61,15 @@ SOR = """## EとFの模擬約定
   START・expected_commission を照合する。資料には旧費用と改訂後の条件が併記されている。
   2026-12-14以降の適格なSOR模擬約定は改訂後の売買手数料0円を適用し、信用金利は別にする。
   切替前の費用を残し、受信板による約定に固定滑りを重ねない。
-- 経路・市場・注文条件・規制と、同日で broker_checked_at が event_at より前かを確認する。
-  証跡が欠ければ保留し、記帳値と検証済みの範囲、未検証件数を分ける。保留をゼロ件にしない。
-  東証板だけでSOR適格性、他市場の価格改善、実際の配分を断定しない。
+- 手数料の検査と約定の適格性を分ける。`expected_commission` の経路・市場・模擬区分・
+  同日かつ broker_checked_at < event_at に加え、`check` の締切を確認する。
+  OPENはイベント時刻と09:00の早い方（11:30を過ぎた寄付は失効）、CLOSEは15:25、
+  その他はイベント時刻。同日の締切30分前（含む）から締切直前までの最新記録で
+  銘柄・単元・規制・信用区分・指値を照合する。欠測や矛盾は保留とし、
+  記帳値、検証済み範囲、未検証件数を残す。
+- `src/trading_system/research/plan_e_v2/books.py` の event_book で寄付の板を追う。
+  両側が寄付前の0107で始値と現在値が同じ寄付を示し続ける場合だけ切替を待つ。
+  切替直後の板が不適格でも後続の有利な板に差し替えない。東証板から他市場の改善や配分を推定しない。
 - Fは `docs/plan_f.md` と対象日の台帳で日足モデルの滑り・手数料を各一度だけ照合する。
   Eの無料条件や判定時刻を流用しない。"""
 
@@ -81,9 +87,11 @@ SKILLS = [
    日証金などの入力別に公表・提供元更新・取得完了・足確定・利用可能・判断の時刻を分ける。
    公表や更新の不明値はnullのまま。初期PITは取得完了以降に限る。
    後日取得による近似と当時の受領証跡を分ける。
-3. Parquetは `src/trading_system/storage/store.py` の世代別manifestを確認する。
-   現行の `normalized/latest.json` を過去の版とみなさず、世代を混ぜない。
-   同内容の再取得と訂正を区別し、訂正前も残す。
+3. `src/trading_system/storage/store.py` の日足 as_of は対象クエリを指定し、
+   行の available_at と確定ジョブの updated_at＋1秒の遅い方が判断時刻以下かを確認する。
+   最新の確定状態が empty・quality_failed なら旧成功版で埋めない。この秒数を他の入力に流用しない。
+   Parquetは該当世代の manifest.json と行数・SHA256を照合する。現行の `normalized/latest.json`
+   を過去の版とみなさず、世代を混ぜない。同内容の再取得と訂正を区別し、訂正前も残す。
 4. 板と分足は銘柄・市場ごとに利用可能時刻の過去方向で結合する。鮮度、両側数量、購読切替、
    重複・逆順、無約定日の全null、異常欠損、停止、四本値、分割・配当を区別し、自動削除・補完しない。
 5. IRBANKは `docs/irbank-jsf-reconstruction.md` と各実行の時刻名JSONで終了時刻・停止理由・使用枠と
@@ -108,7 +116,9 @@ SKILLS = [
 3. 採用時点の単元・価格・流動性、停止・規制、資金、同時保有・業種上限を実装の順に適用する。
    比較専用・固定・日替わりの重複と損益算入を分ける。後から母集団を変更しない。
 4. EではDとVの候補、資金予約、発注可能数、寄付条件、模擬約定を分ける。
-   引け後の参考価格や翌朝の未確定候補を保存済みの確定判断と混同しない。
+   引け後の速報がある版では `src/trading_system/plan_e_preview.py` の current_preview と
+   保存済みの signal・target・checked_at を確認する。waiting・期限切れ・未保存は件数不明。
+   ready で空配列ならDの株価条件通過が0件。コード順の速報から採用順位や確定注文を推定しない。
 5. 段階別の母数・通過数・除外理由、欠測数、境界順位と同点処理を示す。
    予算ちょうど、候補ゼロ、選定直後の決算や将来行の追記で確認する。""",
     ),
@@ -123,6 +133,7 @@ SKILLS = [
    凍結版のハッシュや入力の不一致を迂回しない。
 2. 成績を見る前に研究ID、仮説、全候補・試行上限、対照、期間、資金配分、執行・費用、ストレス、
    主指標・合否基準を固定する。コード・設定・入力の版、乱数種、手順を残す。
+   試行ごとに変更点と参照済みの期間を記録し、途中で棄却した案も試行数に含める。
    事後選択や基準未定は探索とする。
 3. 学習・検証・最終保留を時系列に分ける。前進検証では推定・標準化・選択を各学習区間に限定し、
    保有期間やラベルが境界をまたぐ学習標本を除く。準備期間は成績に含めない。
@@ -174,9 +185,11 @@ SKILLS = [
 
 1. 共通・口座別のSTOP、営業日、締切、損失上限を確認する。通常の引け評価待ち、期限後の未評価、
    照合保留、判断欠測、確定ゼロ件を区別する。証券アプリやExcel、スケジュール処理を起動しない。
-2. Eの `prior_account_unreconciled` は前営業日の引け残高と判断保存時刻を照合する。
-   再判定の可否は該当版の `src/trading_system/research/plan_e_v2/forward.py` で確認する。
-   照合が復旧しても寄付を過ぎた買いを遡及しない。Fは独立の締切とする。
+2. Eの `prior_account_unreconciled` は該当版の `src/trading_system/research/plan_e_v2/forward.py`
+   の observe を読む。復旧対応版では元の非確定判断・前営業日までの照合・08:15の入力締切を確認する。
+   再判定の開始と記録がともに09:00未満か、pre_recovery_decision に元の判断が残るかを照合する。
+   09:00以降に買いを遡及しない。Fは plan_f_report.py の decision_for に従い、ready なら
+   前回評価日15:30から対象日08:30までの記録か、missed_preopen なら新規・決済指示とも空かを検査する。
 3. 現物売買、信用新規と返済を方向別に分ける。信用買いの可否は口座版ごとに照合する。
    現物優先Eでは `docs/plan_e_cash_first.md` に従いV資金を先に予約し、Dは注文全額が収まれば現物、
    不足時だけ信用適格性を検査する。
@@ -206,6 +219,8 @@ SKILLS = [
    引け確定と翌朝判断の有無を別に示し、partialの理由と未確認口座を残す。
    未検証の行を削除したりゼロ扱いしたりせず、記帳値、検証済み範囲、未検証件数を示す。
    比較に必要な根拠が欠ければ判定不能とする。
+   Fは plan_f_report.py の account と decision_for に沿い、前回状態と判断の previous、
+   判断と引けの decision_sha256、引けの digest を照合する。日足の損益と板による約定検証を分ける。
 2. 定例報告の確定資金は初期資金＋決済済みの費用控除後純損益。買付費用を二重控除しない。
    現金余力、含み損益を含む時価純資産、確定資金を分け、DDの系列を明記する。
    既存約定の滑り・手数料・金利を再控除しない。
@@ -275,15 +290,10 @@ def kind(path):
     return "other"
 
 
-def local_project(path):
-    """リンクを解決して元の経路が失われる前に、親も含めて確認する。"""
-    path = path.absolute()
-    for part in (*reversed(path.parents), path):
-        if kind(part) != "directory":
-            raise ValueError(f"既存のプロジェクトフォルダーを指定してください {part}")
-    project = path.resolve(strict=True)
-    if project == project.parent or project == Path.home().resolve():
-        raise ValueError("ドライブ直下やホーム直下を避け、対象プロジェクトを指定してください")
+def check_location(project):
+    """共有先への問い合わせや同期フォルダーの参照より先にパスを確認する。"""
+    if project.anchor.startswith(("\\\\", "//")):
+        raise ValueError("ネットワーク共有や特殊パスを避け、ローカルパスを指定してください")
     for key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         root = os.environ.get(key)
         if root and project.is_relative_to(Path(root).absolute()):
@@ -291,6 +301,19 @@ def local_project(path):
     for name in project.parts:
         if name.casefold() == "onedrive" or name.casefold().startswith("onedrive - "):
             raise ValueError("OneDrive外のローカルプロジェクトを指定してください")
+
+
+def local_project(path):
+    """リンクを解決して元の経路が失われる前に、親も含めて確認する。"""
+    path = path.absolute()
+    check_location(path)
+    for part in (*reversed(path.parents), path):
+        if kind(part) != "directory":
+            raise ValueError(f"既存のプロジェクトフォルダーを指定してください {part}")
+    project = path.resolve(strict=True)
+    check_location(project)
+    if project == project.parent or project == Path.home().resolve():
+        raise ValueError("ドライブ直下やホーム直下を避け、対象プロジェクトを指定してください")
     return project
 
 
