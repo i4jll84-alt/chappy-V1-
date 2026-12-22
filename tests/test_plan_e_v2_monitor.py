@@ -427,3 +427,37 @@ def test_review_does_not_count_a_pending_board_instruction_twice(db, tmp_path, c
     row = read(tmp_path, "orders")[0]
     assert row["reason"] == "special_quote"
     assert "board_quote_price" in row and "known_at" in row
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_open_sell_hold_explains_only_recorded_retry(db, tmp_path, cfg, retry):
+    day = "2026-12-09"
+    decision(db, day)
+    order = fill(
+        side="SELL",
+        qty=0,
+        px=None,
+        fee=0,
+        fill_status="PENDING_BOARD",
+        reason="mufg_ordinary_book_unavailable",
+    )
+    close(db, day, [order])
+    data = json.loads(db.execute("SELECT body FROM closes").fetchone()[0])
+    data["state"]["positions"][0].update(code="12340", shares=100, sell_next_open=retry)
+    db.execute("UPDATE closes SET body=?", (json.dumps(data),))
+    result = monitor.export(db, tmp_path, cfg)
+    assert result["status"] == "ATTENTION"
+    assert {a["code"] for a in result["active_alerts"]} == {"COST_INCOMPLETE", "EXECUTION_QUALITY"}
+    if retry:
+        assert len(result["messages"]) == 1
+        assert "1234 100株" in result["messages"][0]
+        assert "次の寄付で再判定" in result["messages"][0]
+        assert "未確定" in result["messages"][0]
+    else:
+        assert result["messages"] == [a["message"] for a in result["active_alerts"]]
+    assert (
+        monitor._display_messages(
+            result["active_alerts"] + [dict(code="DD_WARNING", message="DD")], data
+        )[-1]
+        == "DD"
+    )

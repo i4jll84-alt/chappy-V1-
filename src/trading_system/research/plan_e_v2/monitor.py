@@ -282,6 +282,38 @@ def routine_wait(latest, decision, now):
     )
 
 
+def _display_messages(active, close):
+    """Explain one confirmed board hold while retaining both audit alerts."""
+    messages = [a["message"] for a in active]
+    orders = (close or {}).get("orders", [])
+    if len(orders) != 1 or {a["code"] for a in active} != {"COST_INCOMPLETE", "EXECUTION_QUALITY"}:
+        return messages
+    order = orders[0]
+    code, qty = order.get("code"), order.get("order_qty")
+    if not (
+        order.get("fill_status") == "PENDING_BOARD"
+        and order.get("reason") == "mufg_ordinary_book_unavailable"
+        and order.get("side") == "SELL"
+        and order.get("session_type") == "OPEN"
+        and order.get("filled_qty") == 0
+        and code
+        and _number(qty, True)
+        and any(
+            p.get("code") == code
+            and p.get("strategy") == order.get("strategy")
+            and p.get("shares") == qty
+            and p.get("sell_next_open") is True
+            for p in close.get("state", {}).get("positions", [])
+        )
+    ):
+        return messages
+    symbol = code[:4] if len(code) == 5 and code.endswith("0") else code
+    return [
+        f"{symbol} {qty:,}株　寄付の通常板を確認できず売却保留。"
+        "保有継続・次の寄付で再判定。売却費用は未確定。"
+    ]
+
+
 def export(db, out, cfg, *, now=None):
     """Rebuild four CSVs and monitor_status.json; perform no ledger mutations.
 
@@ -630,7 +662,7 @@ def export(db, out, cfg, *, now=None):
         latest=latest,
         close_wait=wait,
         active_alerts=active,
-        messages=[a["message"] for a in active],
+        messages=_display_messages(active, closes.get(latest_day)),
         paths=paths,
         total_cost=costs[-1] if costs else None,
         paper_only=True,
