@@ -241,6 +241,16 @@ SKILLS = [
 ]
 
 
+DATA_REVIEW = {
+    "jp-stock-data": ("analyze-data-quality", "受領時刻・件数のずれ、欠損と訂正の内訳"),
+    "jp-stock-screen": ("analyze-data-quality", "当時の母集団と各段階の除外数、結合時の銘柄重複"),
+    "jp-stock-backtest": ("validate-data", "全試行・保留期間の扱い、費用と対照の再計算"),
+    "jp-stock-execution": ("validate-data", "受信順・約定数量・費用を原記録と突合した差"),
+    "jp-stock-paper": ("metric-diagnostics", "再起動前後の残高差、欠測と見送りの切り分け"),
+    "jp-stock-report": ("metric-diagnostics", "全口座の損益差を市場・保有・約定・費用に分けた寄与"),
+}
+
+
 def quote(text):
     """YAMLの二重引用符付き文字列にする。"""
     return json.dumps(text, ensure_ascii=False)
@@ -256,9 +266,14 @@ def render():
         description = short + "。対象は個別株V1。先物専用の調査、実注文の操作には使わない。"
         if len(description) > 1024 or any(x in description for x in "<>\n"):
             raise ValueError(f"説明を確認してください {name}")
+        reviewer, focus = DATA_REVIEW[name]
         markdown = (
             f"---\nname: {name}\ndescription: {quote(description)}\n---\n\n"
-            f"# {title}\n\n{BASE}\n\n{body.strip()}\n"
+            f"# {title}\n\n{BASE}\n\n{body.strip()}\n\n"
+            "## Dataとの連携\n\n"
+            f"検算が必要でDataが使える場合だけ `data-analytics:{reviewer}` を参照し、\n"
+            f"{focus}を確認する。使えなければ同じ点をローカルで検算する。\n"
+            "対象日時と全件の母数を固定する。外部連携や共有は行わず、不一致は理由と件数を残す。\n"
         )
         ui = (
             "interface:\n"

@@ -1,4 +1,6 @@
 .venv/
+# Per-checkout MCP paths and user-specific Codex settings
+/.codex/config.toml
 __pycache__/
 *.py[cod]
 *.egg-info/

@@ -1,0 +1,4 @@
+interface:
+  display_name: "個別株｜検証の独立監査"
+  short_description: "個別株V1の検証を独立に監査し、試行の漏れ、過剰適合、統計上の根拠を点検する。"
+  default_prompt: "$jp-research-audit 保存済みの検証を独立に監査し、全試行の整合、保留期間、費用、多重検定と未確認事項を報告してください。"
