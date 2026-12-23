@@ -30,7 +30,101 @@ def _preopen_quotes(board, event):
     return True
 
 
-def event_book(rows, event, market_price, policy, session):
+# Apply prospectively. Never reinterpret already recorded decisions during recovery.
+OPEN_SELL_START = "2026-12-24"
+
+
+def _opening_sell_book(rows, event, price):
+    """A resting market sell is priced at the open, not at the moving last trade.
+
+    Lock the market-time bound to the first receipt of the opening print. Only
+    paired indicative quotes can delay the check. Never scan beyond their first
+    transition, even for a better price, a larger size or a newer timestamp.
+    """
+    day = event.date().isoformat()
+    first_at = first_raw = previous_at = previous_trade = None
+    count = 0
+    for at, board, raw in rows:
+        if first_at is None and at < event:
+            continue
+        opening = market.receipt(board, "OpeningPrice", at, day)
+        current = market.receipt(board, "CurrentPrice", at, day)
+        if first_at is None and not opening:
+            if (
+                board.get("OpeningPrice") is None
+                and not board.get("OpeningPriceTime")
+                and not current
+                and not market.receipt(board, "LowPrice", at, day)
+            ):
+                continue
+            raise BoardHold("opening_receipt_missing")
+        if (
+            not opening
+            or opening[0] != event
+            or not math.isclose(opening[1], price, rel_tol=1e-9)
+            or (previous_at and at < previous_at)
+        ):
+            raise BoardHold("mufg_ordinary_book_unavailable")
+        if at - event > market.MAX_AGE or not market.same_trading_period(event, at):
+            raise BoardHold("stale_board")
+        if first_at is None:
+            first_at, first_raw = at, raw
+        quotes = [board.get(k) for k in ("Buy1", "Sell1")]
+        if not all(isinstance(q, dict) for q in quotes):
+            raise BoardHold("mufg_ordinary_book_unavailable")
+        times = [market.timestamp(q.get("Time")) for q in quotes]
+        indicative = all(q.get("Sign") == "0107" for q in quotes)
+        # A complete first ordinary book never needed a separate last-trade
+        # field. Only a split feed needs continuity across successive receipts.
+        if indicative or count:
+            if (
+                not current
+                or current[0] < event
+                or (previous_trade and current[0] < previous_trade)
+            ):
+                raise BoardHold("mufg_ordinary_book_unavailable")
+            previous_at, previous_trade = at, current[0]
+        if indicative:
+            if not all(
+                t and t.date() == event.date() and t <= event and at - t <= market.MAX_AGE
+                for t in times
+            ):
+                raise BoardHold("mufg_ordinary_book_unavailable")
+            if (
+                not all(
+                    market.positive(q.get("Price"))
+                    and market.positive(q.get("Qty"))
+                    and float(q["Qty"]).is_integer()
+                    for q in quotes
+                )
+                or quotes[0]["Price"] > quotes[1]["Price"]
+            ):
+                raise BoardHold("mufg_ordinary_book_unavailable")
+            count += 1
+            continue
+        levels = market.displayed(board, at)
+        if not levels or not all(event <= t <= first_at for t in times):
+            raise BoardHold("mufg_ordinary_book_unavailable")
+        proof = dict(
+            raw,
+            opening_sell_rule="first_transition_v1",
+            opening_known_at=first_at.isoformat(),
+            quote_times=[t.isoformat() for t in times],
+        )
+        if count:
+            proof.update(preopen_snapshot=first_raw, preopen_count=count)
+        return at, board, proof, levels
+    raise BoardHold("mufg_ordinary_book_unavailable" if count else "event_book_missing")
+
+
+def event_book(rows, event, market_price, policy, session, *, opening_sell=False):
+    if (
+        opening_sell
+        and session == "OPEN"
+        and policy == "mufg_ordinary_book"
+        and event.date().isoformat() >= OPEN_SELL_START
+    ):
+        return _opening_sell_book(rows, event, market_price)
     first_preopen, preopen_count = None, 0
     fields = (
         ("CurrentPrice",) if session == "CLOSE" else ("OpeningPrice", "LowPrice", "CurrentPrice")

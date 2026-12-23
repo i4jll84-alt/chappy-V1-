@@ -292,7 +292,7 @@ def _display_messages(active, close):
     code, qty = order.get("code"), order.get("order_qty")
     if not (
         order.get("fill_status") == "PENDING_BOARD"
-        and order.get("reason") == "mufg_ordinary_book_unavailable"
+        and order.get("reason") in {"mufg_ordinary_book_unavailable", "exit_depth_insufficient"}
         and order.get("side") == "SELL"
         and order.get("session_type") == "OPEN"
         and order.get("filled_qty") == 0
@@ -308,10 +308,13 @@ def _display_messages(active, close):
     ):
         return messages
     symbol = code[:4] if len(code) == 5 and code.endswith("0") else code
-    return [
-        f"{symbol} {qty:,}株　寄付の通常板を確認できず売却保留。"
-        "保有継続・次の寄付で再判定。売却費用は未確定。"
-    ]
+    reason = "寄付の通常板を確認できず"
+    if order["reason"] == "exit_depth_insufficient":
+        depth = order.get("board_quote_qty")
+        if type(depth) is not int or not 0 <= depth < qty:
+            return messages
+        reason = f"寄付の買い板残り{depth:,}株、{qty - depth:,}株不足で"
+    return [f"{symbol} {qty:,}株　{reason}売却保留。保有継続・次の寄付で再判定。売却費用は未確定。"]
 
 
 def export(db, out, cfg, *, now=None):

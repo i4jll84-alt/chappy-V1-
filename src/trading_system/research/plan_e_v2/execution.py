@@ -385,7 +385,14 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
             check_time = None
             if sor_day:
                 check_time = sor.check(project, code, event, side, False, qty, limit, session)
-            selected = event_book(observations[code][0], event, ref_price, policy, session)
+            selected = event_book(
+                observations[code][0],
+                event,
+                ref_price,
+                policy,
+                session,
+                opening_sell=sor_day and side == "SELL" and reason != "stop_gap_open",
+            )
         except BoardHold as exc:
             rows_log.remove(pending)
             hold(item, side, session, event, pending["ref_price"], qty, str(exc), limit)
@@ -401,6 +408,18 @@ def _settle(project, decision, state, close_frame, cfg, evidence, rows_log):
         key = code, quote_side, board[quote_side]["Time"], quote_price, depth
         remaining = max(0, depth - used_depth.get(key, 0))
         if side == "SELL" and remaining < qty:
+            if "opening_sell_rule" in raw:
+                evidence.append(
+                    dict(
+                        raw,
+                        kind="opening_sell_depth_insufficient",
+                        code=code,
+                        strategy=strategy,
+                        requested=qty,
+                        remaining=remaining,
+                        observed_bid=levels[0],
+                    )
+                )
             rows_log.remove(pending)
             hold(
                 item,
