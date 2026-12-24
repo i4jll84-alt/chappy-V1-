@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from trading_system.plan_schedule import EVENING_CHECK
+from trading_system.research import sor_exits
 from trading_system.storage.store import atomic_write
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -181,6 +182,7 @@ def _quality(review, confirmed, orders):
                 "event_book_missing",
                 "closing_book_missing",
                 "opening_receipt_missing",
+                "opening_volume_unverified",
                 "incomplete_board",
             ),
         ),
@@ -204,6 +206,8 @@ def _quality(review, confirmed, orders):
                 "depth_insufficient",
                 "insufficient_depth",
                 "quantity_insufficient",
+                "opening_volume_insufficient",
+                "sell_quantity_unavailable",
                 "quantity_missing",
             ),
         ),
@@ -317,6 +321,61 @@ def _display_messages(active, close):
     return [f"{symbol} {qty:,}株　{reason}売却保留。保有継続・次の寄付で再判定。売却費用は未確定。"]
 
 
+def _exit_alerts(day, close, streaks, limit):
+    """Count confirmed sessions with a retained position, once per lot and day."""
+    pending = {
+        (o["strategy"], o["code"]): o
+        for o in close.get("orders", [])
+        if o.get("side") == "SELL" and o.get("filled_qty") == 0
+    }
+    current = {}
+    alerts = []
+    for p in close.get("state", {}).get("positions", []):
+        key = p.get("strategy"), p.get("code")
+        identity = (*key, p.get("entry_date"))
+        order = pending.get(key)
+        if order and p.get("sell_next_open") and order.get("order_qty") == p.get("shares"):
+            current[identity] = streaks.get(identity, 0) + 1
+        if day < sor_exits.START or not key[1] or not p.get("shares"):
+            continue
+        scope = f"{key[0]}:{key[1]}"
+        label = f"{key[1][:4]} {p['shares']:,}株"
+        age = p.get("hold_days")
+        if key[0] == "D" and limit and _number(age) and age >= limit:
+            status = "保有期限到達" if age == limit else "保有期限超過"
+            alerts.append(
+                _alert(
+                    day,
+                    "CRITICAL",
+                    "EXIT_OVERDUE",
+                    scope,
+                    age,
+                    limit,
+                    f"{label}　{status}（{age}日目）。残高と決済記録を確認。",
+                )
+            )
+        if identity in current:
+            count = current[identity]
+            reason = order.get("reason", "")
+            action = (
+                "約定判定保留。同日再売却なし。"
+                if order.get("fill_status") == "PENDING_BOARD"
+                else "保有継続。次の寄付で再判定。"
+            )
+            alerts.append(
+                _alert(
+                    day,
+                    "WARNING",
+                    "EXIT_CARRY",
+                    scope,
+                    count,
+                    None,
+                    f"{label}　売却未成立が{count}営業日連続。{action}（{reason}）",
+                )
+            )
+    return current, alerts
+
+
 def export(db, out, cfg, *, now=None):
     """Rebuild four CSVs and monitor_status.json; perform no ledger mutations.
 
@@ -350,6 +409,8 @@ def export(db, out, cfg, *, now=None):
     resumes = [json.loads(r[0]) for r in db.execute("SELECT body FROM resumes ORDER BY id")]
     days = sorted(set(decisions) | set(closes) | set(reviews))
     daily, orders, alerts = [], [], []
+    streaks = {}
+    last_exits = []
     for day in days:
         dec, close = decisions.get(day, {}), closes.get(day)
         review = reviews.get(day) if close is None else None
@@ -388,6 +449,10 @@ def export(db, out, cfg, *, now=None):
             row[key] = gate.get(key)
         row.update(_quality(review, close is not None, day_orders))
         if close is not None:
+            streaks, last_exits = _exit_alerts(
+                day, close, streaks, cfg.get("d", {}).get("max_days")
+            )
+            alerts.extend(last_exits)
             audit = close.get("audit", {})
             row.update(nav=audit.get("ending_equity"), cash=audit.get("ending_cash"))
             for key in (
@@ -624,6 +689,9 @@ def export(db, out, cfg, *, now=None):
         paths[key] = str(out / name)
     latest_day = days[-1] if days else None
     active = [a for a in alerts if a["trade_date"] == latest_day and a["code"] != "MANUAL_RESUME"]
+    if latest_day not in closes:
+        # Keep a still-open exit visible during the next session's routine close wait.
+        active.extend(last_exits)
     latest_resume = resumes[-1] if resumes else None
     current_halt = daily[-1]["halt_active"] if daily else None
     current_risk = daily[-1]["risk_state"] if daily else None

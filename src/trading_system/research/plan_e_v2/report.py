@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime
 
 from .. import plan_e_sor as sor
+from .. import sor_exits
 from . import monitor, store
 
 
@@ -136,6 +137,7 @@ def account(reader, plan, asof, required, *, store=store, credit=False):
                                 raise r.ReportInputError("E corporate position collision")
                             lots[new_key] = lot
             store.validate_orders(day, close["orders"])
+            sor_exits.validate_proofs(day, decision, close["orders"], close["evidence"])
             for order in close["orders"]:
                 qty = r.number(order["filled_qty"])
                 if not qty:

@@ -1,4 +1,4 @@
-"""Local SOR paper order terms and point-in-time broker evidence for all three Plan E ledgers."""
+"""Local SOR paper order terms and point-in-time broker evidence for Plan E ledgers."""
 
 import json
 import math
@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import c500_mufg as market
-from .plan_e_v2.books import BoardHold
+from .sor_exits import BoardHold
 
 START = "2026-12-14"
 MODEL = "mufg_sor_tse_book_paper"
@@ -255,7 +255,11 @@ def check(project, code, event, side, margin, qty, limit, session):
     rules = restrictions.get("RegulationsInfo")
     if not isinstance(rules, list):
         raise BoardHold("sor_regulations_unverified")
-    applicable(rules, cutoff, side, margin)
+    try:
+        applicable(rules, cutoff, side, margin)
+    except BoardHold as exc:
+        exc.checked_at = row[0]
+        raise
     if event != cutoff:
         applicable(rules, event, side, margin)
     if limit is not None:

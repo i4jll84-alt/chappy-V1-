@@ -23,6 +23,8 @@ def quote(day, opening, bid, ask):
             _rss_non_special=True,
             OpeningPrice=opening,
             OpeningPriceTime=event,
+            TradingVolume=100000,
+            TradingVolumeTime=event,
             Buy1=dict(Price=bid, Qty=10000, Time=known.isoformat(), Sign="0101"),
             Sell1=dict(Price=ask, Qty=10000, Time=known.isoformat(), Sign="0101"),
         ),

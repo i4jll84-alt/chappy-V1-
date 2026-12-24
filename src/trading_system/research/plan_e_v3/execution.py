@@ -1,8 +1,8 @@
 """Spot/margin Plan E v3 PAPER settlement from retained Rakuten RSS observations.
 
 This module has no broker interface and performs no writes. Received books are
-facts; simulated fills at their best side are estimates, bounded by displayed
-quantity shared across both sleeves. Unknown evidence raises an atomic review.
+facts. Scheduled SOR sells use the opening auction rule from its effective date.
+Displayed fills share available depth across both sleeves.
 """
 
 import copy
@@ -11,6 +11,8 @@ from datetime import date
 
 from .. import plan_e_sor as sor
 from .. import shared_c_execution as shared
+from .. import sor_exits
+from ..plan_e_v2 import exits
 from ..plan_e_v2.books import BoardHold, event_book
 from . import accounting
 
@@ -417,6 +419,9 @@ def _settle(
         rows_log.append(row)
         return charge
 
+    auction_usage = {}
+    released = {}
+
     def hold(item, side, session, event, ref, qty, reason, limit=None):
         row = _pending(day, item, side, session, qty, event, ref, limit)
         if sor_day:
@@ -442,15 +447,31 @@ def _settle(
         )
         rows_log.append(pending)
         try:
+            if sor_day and day >= sor_exits.START and side == "SELL":
+                sor_exits.check_available(item, qty)
             if code in missing:
                 raise BoardHold(missing[code])
             check_time = None
             if sor_day:
                 if side == "SELL" and strategy == "D" and item.get("paper_entry_exchange") != 9:
                     raise BoardHold("sor_margin_position_origin_unconfirmed")
-                check_time = sor.check(
-                    project, code, event, side, strategy == "D", qty, limit, session
-                )
+
+                def verify(instant):
+                    return sor.check(
+                        project, code, instant, side, strategy == "D", qty, limit, session
+                    )
+
+                if (
+                    day >= sor_exits.START
+                    and side == "SELL"
+                    and session == "OPEN"
+                    and reason != "stop_gap_open"
+                ):
+                    check_time = sor_exits.verify_morning(
+                        event, observations[code][0], verify, decision
+                    )
+                else:
+                    check_time = verify(event)
             selected = event_book(
                 observations[code][0],
                 event,
@@ -459,9 +480,13 @@ def _settle(
                 session,
                 opening_sell=sor_day and side == "SELL" and reason != "stop_gap_open",
             )
+            opening_auction = sor_exits.reserve_opening(selected[2], code, qty, auction_usage)
         except BoardHold as exc:
             rows_log.remove(pending)
             hold(item, side, session, event, pending["ref_price"], qty, str(exc), limit)
+            if isinstance(exc, sor_exits.PaperRelease):
+                exc.record(rows_log[-1], evidence)
+                released[(strategy, code)] = exc.at
             return None, 0, 0.0, None
         at, board, raw, levels = selected
         quote_side = "Sell1" if side == "BUY" else "Buy1"
@@ -473,7 +498,7 @@ def _settle(
         )
         key = code, quote_side, board[quote_side]["Time"], quote_price, depth
         remaining = max(0, depth - used_depth.get(key, 0))
-        if side == "SELL" and remaining < qty:
+        if side == "SELL" and not opening_auction and remaining < qty:
             if "opening_sell_rule" in raw:
                 evidence.append(
                     dict(
@@ -505,7 +530,8 @@ def _settle(
         status = "FILLED" if filled == qty else "PARTIAL" if filled else "MISSED_LIQUIDITY"
         if side == "BUY" and px > limit:
             filled, status = 0, "MISSED_LIMIT"
-        used_depth[key] = used_depth.get(key, 0) + filled
+        if not opening_auction:
+            used_depth[key] = used_depth.get(key, 0) + filled
         rows_log.remove(pending)
         charge = log(
             strategy,
@@ -542,7 +568,7 @@ def _settle(
                 observed_ask=levels[1],
                 estimated_fill_price=px if filled else None,
                 estimated_fill_qty=filled,
-                displayed_depth_remaining=remaining,
+                displayed_depth_remaining=None if opening_auction else remaining,
                 paper_only=True,
             )
         )
@@ -886,51 +912,11 @@ def _settle(
             p["mark"] = close_price
             p["hold_days"] = p.get("hold_days", 1) + (p.get("entry_date") != day)
             continue
-        if p["strategy"] == "D":
-            low = _positive(bar.get("Low"), "daily_low")
-            if low <= p["stop_price"] and not p.get("sell_next_open", False):
-                hits = []
-                for at, board, _ in observations.get(code, ([], None))[0]:
-                    for field in ("LowPrice", "CurrentPrice"):
-                        hit = shared.market.receipt(board, field, at, day)
-                        bought = entry_known.get((p["strategy"], code))
-                        if (
-                            hit
-                            and hit[1] <= p["stop_price"]
-                            and (bought is None or hit[0] > bought)
-                        ):
-                            hits.append(hit)
-                if not hits:
-                    hold(
-                        p,
-                        "SELL",
-                        "INTRADAY_STOP",
-                        None,
-                        p["stop_price"],
-                        p["shares"],
-                        missing.get(code, "stop_execution_unresolved"),
-                    )
-                else:
-                    event, px = min(hits)
-                    sell(p, event, px, "INTRADAY_STOP", "stop_touch")
-                if p not in positions:
-                    continue
-            days = p.get("hold_days", 1) + (p.get("entry_date") != day)
-            p["hold_days"] = days
-            if days >= cfg["d"]["max_days"] and not p.get("sell_next_open", False):
-                event = shared.market.timestamp(f"{day}T15:30:00+09:00")
-                sell(p, event, close_price, "CLOSE", "day8_close")
-                if p not in positions:
-                    continue
-            elif close_price >= p["entry_price"] + cfg["d"]["target_atr"] * p["atr14"]:
-                p["sell_next_open"], p["sell_reason"] = True, "target_next_open"
-        else:
-            p["hold_days"] = p.get("hold_days", 1) + (p.get("entry_date") != day)
-        if p.get("corporate_exit_close") == day and p in positions and not p.get("sell_next_open"):
-            event = shared.market.timestamp(f"{day}T15:30:00+09:00")
-            sell(p, event, close_price, "CLOSE", "corporate_exit")
-            if p not in positions:
-                continue
+        exits.remaining(
+            p, day, bar, cfg, positions, observations, entry_known, missing, released, sell, hold
+        )
+        if p not in positions:
+            continue
         p["mark"] = close_price
     result["nav"] = accountant.metrics(result, cfg)["nav"]
     result["peak"] = max(result.get("peak", state["nav"]), result["nav"])
@@ -944,6 +930,7 @@ def _settle(
             components=copy.deepcopy(flows),
         )
     )
+    sor_exits.validate_proofs(day, decision, rows_log, evidence)
     return result, rows_log, audit, flows, evidence
 
 

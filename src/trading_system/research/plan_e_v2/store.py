@@ -11,6 +11,7 @@ from types import MappingProxyType
 from trading_system.storage.store import atomic_write
 
 from .. import plan_e_sor as sor
+from .. import sor_exits
 from ..plan_e_store import check, risk, symbol, write_state
 from . import monitor
 
@@ -52,6 +53,8 @@ STATUSES = {
     "FILLED",
     "PARTIAL",
     "PENDING_BOARD",
+    "PAPER_EXPIRED",
+    "PAPER_NOT_SENT",
     "MISSED_LIMIT",
     "MISSED_LIQUIDITY",
     "DEFERRED_STOP_LOW",
@@ -179,6 +182,8 @@ def validate_orders(day, rows):
             or row["commission_yen"] not in (None, 0)
         ):
             raise ValueError("plan_e_unfilled_price_or_cost")
+
+    sor_exits.validate_sequence(day, rows)
 
 
 def reconcile(day, old, new, orders, flows, cfg):
