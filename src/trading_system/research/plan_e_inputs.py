@@ -225,7 +225,7 @@ def _topix(source, sessions, signal):
     return close, sma, close < sma
 
 
-def _financials(project, source, signal, cutoff, refs):
+def _financials(project, source, signal, cutoff, refs, verify_daily=False):
     """Hash-verified archived financials with complete trailing daily jobs."""
     root = project / "data/jquants"
     # All existing history, never a rolling financial age cutoff that changes
@@ -267,6 +267,16 @@ def _financials(project, source, signal, cutoff, refs):
         if "financials" not in receipt["jobs"]:
             continue
         rows = market_pages(root, receipt, "financials", "DiscDate", cutoff, refs)
+        if verify_daily:
+            from .plan_e_quarter_data import checked_rows
+
+            verified = checked_rows(project, day, signal, cutoff, rows, refs)
+            if verified is None:
+                if not any(first <= day <= last for first, last in ranges):
+                    raise ValueError("v_financial_daily_unconfirmed:" + day)
+                # An early daily job must never erase an archived session.
+                continue
+            rows = verified
         for row in rows:
             if set(FIN_COLUMNS) - set(row):
                 raise ValueError("v_financial_daily_schema_missing:" + day)

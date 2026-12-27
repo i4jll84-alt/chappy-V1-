@@ -42,6 +42,8 @@ def snapshot(project):
         orders = row.get("orders")
         if orders is not None:
             row.update(picks=orders, orders=len(orders) + len(row.get("exits") or []))
+        if row.get("decision_status") == "ready" and orders is not None:
+            row.update(candidate_count=len(orders), order_count=row["orders"])
         if row.get("missed"):
             row["issue"] = (row.get("issue") or "") + f" 寄付前記録の欠測 {row['missed']}日"
         return row

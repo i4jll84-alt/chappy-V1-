@@ -308,7 +308,7 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
     elif public_ok and gate["regime_headwind"] is not None:
         try:
             universe = _v_universe(frame, bars, sessions, cfg, blocked, ex_codes)
-            disclosures = _financials(project, source, signal, cutoff, refs)
+            disclosures = _financials(project, source, signal, cutoff, refs, True)
             held_v = [p for p in state["positions"] if p["strategy"] == "V"]
             statement_codes = set(
                 disclosures.loc[disclosures.DocType.str.contains("FinancialStatements"), "Code"]

@@ -26,4 +26,12 @@ def run_scheduled_close(project, *, now=None):
     try:
         return _run_scheduled_close(project, now=now)
     finally:
+        if now is None:
+            try:
+                from trading_system.research.plan_e_quarter_data import capture
+
+                capture(project)
+            except Exception as exc:
+                # An unavailable V receipt must not suppress D or the existing close.
+                print("plan_e_quarter_data", type(exc).__name__)
         plan_e_forward.scheduled(project, now=now)

@@ -300,7 +300,17 @@ def plan_e_morning(root, day, key="E"):
     candidates = "　".join(
         f"{k.upper()}候補 {v if v is not None else '未観測'}" for k, v in counts.items()
     )
+    if gate.get("v_rebalance_day") is False and counts["v"] == 0:
+        candidates = candidates.replace("V候補 0", "Vは入替対象日外")
     note = f"08:15 日証金 {jsf}　{candidates}"
+    if counts["d"] is not None and gate.get("d_raw_signal_count") is not None:
+        note += f"　D一次候補 {gate['d_raw_signal_count']}"
+    if gate.get("d_margin_guard") == "headwind" or (
+        key == "E_cash_first" and gate.get("regime_headwind") is True
+    ):
+        note += "　TOPIXが200日線を下回りDの新規買い停止"
+    if doc.get("corporate_schedule_state") == "no_timely_manifest":
+        note += "　企業行動の補足資料は未確認"
     if doc.get("halt_at_decision"):
         note += "　DD停止・新規買付なし"
     errors = doc.get("errors", [])
@@ -347,7 +357,10 @@ def morning_check(root, day):
                 reports.append(name + "：" + error)
             else:
                 plans.update(row["plans"])
-                reports.append(name + "：" + morning_evidence(row, day, None))
+                line = morning_evidence(row, day, None)
+                if row.get("state") == "recorded":
+                    line = f"{clock_label(row['decision_at'])}　{row['plans'][key]['source_note']}"
+                reports.append(name + "：" + line)
         return dict(
             target=day, source="plan_e_accounts", plans=plans, evidence="\n".join(reports)
         ), None
@@ -1426,6 +1439,18 @@ class PlanDashboard:
             + (f"\n{issue}" if issue else "")
             + (f"\n朝の判定根拠　{source}" if source else "")
         )
+        if plan.get("adapter") == "plan_f" and plan.get("coverage_counts"):
+            counts = plan["coverage_counts"]
+            summary += (
+                f"\n決算 {counts.get('summary_days', '—')}/11日"
+                f"　信用規制 {counts.get('alert_days', '—')}/6日"
+                f"　日証金 {counts.get('jsf_days', '—')}/12日"
+                f"\n前営業日の開示 {counts.get('signal_disclosures', '—')}件"
+                f"（補完 {counts.get('signal_added', '—')}件）"
+                f"　規制表 {counts.get('signal_alerts', '—')}件"
+                f"\n決算条件 {counts.get('reaction_events', '—')}件　選定途中の候補"
+                f" E1 {counts.get('e1_raw', '—')}件　AF {counts.get('af_raw', '—')}件"
+            )
         if plan.get("adapter") in ADAPTERS:
             dd, invested = plan.get("drawdown_pct"), plan.get("invested_pct")
             if plan.get("adapter") in MARGIN_ADAPTERS:

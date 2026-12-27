@@ -29,6 +29,9 @@ STATUS_LABELS = {
     "waiting_signal": "引けの選定待ち",
     "waiting_calendar": "取引カレンダー待ち",
     "waiting_inputs": "株価・日証金データ待ち",
+    "f_wait": "次の寄付前判定待ち",
+    "f_input_pending": "入力不足・選定未確定",
+    "f_partial": "判定済・日証金一部不足",
     "pead_inputs": "PEADの価格・決算開示待ち",
     "exits_only": "売却条件を確定・新規買付なし",
     "waiting_close_inputs": "評価用の日足待ち",
@@ -111,6 +114,11 @@ def display_status(plan):
     decision = plan.get("decision_status") or plan.get("decision_state")
     if state == "waiting_close" and decision in ("missed_preopen", "stopped", "stopped_preopen"):
         return decision
+    if plan.get("adapter") == "plan_f":
+        if state == "waiting_inputs":
+            return "f_input_pending" if plan.get("coverage_ok") is False else "f_wait"
+        if state == "waiting_close" and decision == "ready" and plan.get("coverage_ok") is False:
+            return "f_partial"
     if plan.get("adapter") == "plan_c500" and state == "waiting_close" and decision == "exits_only":
         return "exits_only"
     if plan.get("adapter") == "plan_c_pead_forward":
@@ -273,6 +281,12 @@ def summary_status(plans):
         return "error"
     if any(
         row.get("halt_active") or row.get("risk_state") == "YELLOW_INSPECT"
+        for row in plans.values()
+    ):
+        return "attention"
+    if any(
+        row.get("adapter") == "plan_f"
+        and (row.get("coverage_ok") is False or row.get("decision_status") == "missed_preopen")
         for row in plans.values()
     ):
         return "attention"

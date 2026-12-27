@@ -388,6 +388,14 @@ def scheduled(project, clock=lambda: datetime.now(policy.JST)):
     finally:
         if clock().time() >= time(8, 15):
             plan_e_forward.scheduled(project, now=clock())
+        elif time(8) <= clock().time() < time(8, 6):
+            try:
+                from trading_system.research import plan_f_refresh
+
+                plan_f_refresh.scheduled(project, clock)
+            except Exception as exc:
+                # Preserve the JSF result even if the independent F check cannot be logged.
+                print(json.dumps({"plan_f_check_error": type(exc).__name__}))
 
 
 if __name__ == "__main__":
