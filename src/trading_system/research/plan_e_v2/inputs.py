@@ -213,7 +213,8 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
         if source.calendar(signal, target) != [signal, target]:
             raise ValueError("signal_target_not_adjacent_sessions")
         frame = shared._features(bars, sessions, master)
-        gate["d_raw_signal_count"] = len(_d_raw(frame, cfg))
+        raw = _d_raw(frame, cfg)
+        gate["d_raw_signal_count"] = len(raw)
         gate["v_rebalance_day"] = (
             int(signal[5:7]) in cfg["v"]["months"] and signal[:7] != target[:7]
         )
@@ -242,16 +243,38 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
     public_ok = False
     blocked, ex_codes = set(), set()
     try:
-        blocked, ex_codes = shared._public(
-            project, signal, target, cutoff, refs, set(frame.loc[frame.IsEligible, "Code"])
-        )
+        # D's first screen is independent of rights and credit. Include all holdings,
+        # even those outside today's universe. V ranks the full universe on rebalance.
+        relevant = held_codes | set(raw.Code)
+        transfers = {
+            action["new_code"]: action["code"]
+            for action in out["corporate_actions"]
+            if action.get("new_code")
+            and action["code"] in held_codes
+            and action["effective_date"] == target
+        }
+        relevant.update(transfers)
+        if gate["v_rebalance_day"]:
+            relevant.update(frame.loc[frame.IsEligible, "Code"])
+        out["unrelated_rights_notes"] = []
+        try:
+            blocked, ex_codes = shared._public(
+                project, signal, target, cutoff, refs, relevant, out["unrelated_rights_notes"]
+            )
+        except shared.UnknownRights as exc:
+            # Keep the entry gate closed but do not strand unrelated existing exits.
+            ex_codes = exc.actions
+            unknown = {code for code, _ in exc.notes}
+            affected = held_codes & unknown
+            affected.update(transfers[c] for c in unknown if c in transfers)
+            out["corporate_unresolved"] = sorted(set(out["corporate_unresolved"]) | affected)
+            failed("corporate", exc)
         gate["d_excluded_by_corp_action"] = int(
-            _d_raw(frame, cfg).Code.isin(blocked | ex_codes | manifest_exclusions).sum()
+            raw.Code.isin(blocked | ex_codes | manifest_exclusions).sum()
         )
         out.update(ex_codes=sorted(ex_codes), blocked_codes=sorted(blocked))
-        held = {p["code"] for p in state["positions"]}
         sourced = {a["code"] for a in out["corporate_actions"] if a["effective_date"] == target}
-        unresolved = (held & ex_codes - sourced) | (held - set(master.Code) - sourced)
+        unresolved = (held_codes & ex_codes - sourced) | (held_codes - set(master.Code) - sourced)
         unresolved |= set(out["corporate_unresolved"])
         out["corporate_unresolved"] = sorted(unresolved)
         if unresolved:
@@ -259,7 +282,7 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
                 "corporate_held",
                 ValueError("unresolved_held_corporate_action:" + ",".join(sorted(unresolved))),
             )
-        public_ok = corporate_receipt_ok
+        public_ok = corporate_receipt_ok and not any(e["strategy"] == "corporate" for e in errors)
     except ERRORS + (ImportError,) as exc:
         failed("corporate", exc)
     try:

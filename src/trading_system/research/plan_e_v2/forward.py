@@ -54,16 +54,76 @@ def dump(path, value):
     atomic_write(path, journal.encoded(value).encode("utf-8"), sharing_retries=3)
 
 
+def _empty_rights_retry(previous, state, signal, snap, config_hash, started):
+    """Only recheck an empty preopen blocked solely by an unknown JPX note."""
+    gate = previous.get("gate", {})
+    errors = previous.get("errors", [])
+    try:
+        recorded = datetime.fromisoformat(previous["recorded_at"])
+        if not snap <= recorded <= started < stamp(snap.date().isoformat(), 9, 0):
+            return False
+    except (KeyError, ValueError, TypeError):
+        return False
+    return (
+        previous.get("prospective") is True
+        and previous.get("signal") == signal == state["last_mark"]
+        and previous.get("target") == snap.date().isoformat()
+        and previous.get("cutoff") == snap.isoformat()
+        and previous.get("config_hash") == config_hash
+        and "pre_recovery_decision" not in previous
+        and not state["positions"]
+        and not state["halt_active"]
+        and previous.get("halt_at_decision") is False
+        and previous.get("d_ready") is False
+        and previous.get("v_ready") is True
+        and gate.get("v_rebalance_day") is False
+        and gate.get("d_raw_signal_count") == 0
+        and gate.get("jsf_ready_at_0815") is True
+        and gate.get("batch_error_count") == 1
+        and all(previous.get(k) == [] for k in ("d_orders", "v_orders", "v_sell", "watch_codes"))
+        and len(errors) == 1
+        and errors[0].get("strategy") == "corporate"
+        and errors[0].get("reason", "").startswith("jpx_ex_rights_unknown_kind:")
+        and bool(previous.get("refs"))
+    )
+
+
+def _verified_empty_retry(previous, doc):
+    # Reuse only the original receipts. Do not turn this correction into a trading instruction.
+    return (
+        doc["prospective"]
+        and doc["d_ready"]
+        and doc["v_ready"]
+        and not doc["errors"]
+        and doc["gate"]["d_raw_signal_count"] == 0
+        and doc["gate"]["v_rebalance_day"] is False
+        and doc["gate"]["jsf_ready_at_0815"] is True
+        and all(doc[k] == [] for k in ("d_orders", "v_orders", "v_sell", "watch_codes"))
+        and journal.encoded(doc["refs"]) == journal.encoded(previous["refs"])
+        and any(
+            previous["errors"][0]["reason"]
+            == f"jpx_ex_rights_unknown_kind:{row['code']}:{row['note']}"
+            for row in doc.get("unrelated_rights_notes", [])
+        )
+    )
+
+
 def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_reader=None):
     if input_reader is None:
         from . import inputs as input_reader
 
     previous = event(db, "decisions", day)
-    if previous:
-        return previous
     state = journal.get_state(db)
     snap = stamp(day, 8, 15)
-    before_open = clock() < stamp(day, 9, 0)
+    started = clock()
+    before_open = started < stamp(day, 9, 0)
+    retry_rights = (
+        previous
+        and before_open
+        and _empty_rights_retry(previous, state, signal, snap, journal.CONFIG_HASH, started)
+    )
+    if previous and not retry_rights:
+        return previous
     try:
         doc = input_reader.prepare(project, signal, day, snap, state, cfg)
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
@@ -175,8 +235,17 @@ def observe(project, db, signal, day, clock, cfg, *, journal=journal, input_read
             and a["code"] in {p["code"] for p in state["positions"]}
         }
     )
+    if retry_rights and (
+        not _verified_empty_retry(previous, doc)
+        or not started <= ready_at <= clock() < stamp(day, 9, 0)
+    ):
+        return previous
     with db:
-        db.execute("INSERT INTO decisions VALUES(?,?)", (day, journal.encoded(doc)))
+        if previous:
+            doc["pre_recovery_decision"] = previous
+            db.execute("UPDATE decisions SET body=? WHERE day=?", (journal.encoded(doc), day))
+        else:
+            db.execute("INSERT INTO decisions VALUES(?,?)", (day, journal.encoded(doc)))
     return doc
 
 

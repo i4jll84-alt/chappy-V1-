@@ -1,7 +1,8 @@
 """Independent Plan E v2 coverage, quarter budget and retention tests."""
 
 import copy
-from datetime import datetime
+import sqlite3
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +10,7 @@ import pandas as pd
 import pytest
 
 from trading_system.research import plan_e_inputs as frozen
+from trading_system.research.plan_e_v2 import forward as daily
 from trading_system.research.plan_e_v2 import inputs as e
 
 SIGNAL = "2026-11-30"
@@ -380,3 +382,146 @@ def test_d_requires_500_same_symbols_on_both_dates(monkeypatch, tmp_path, popula
     assert evidence["joined_counts"] == {SIGNAL: 500, PREVIOUS: 500}
     assert evidence["paired_matched_count"] == matched
     assert any("insufficient_jsf_pair_join" in r["reason"] for r in out["errors"])
+
+
+@pytest.mark.parametrize("rebalance", [False, True])
+def test_rights_scope_covers_every_holding_raw_candidate_and_rebalance(
+    monkeypatch, tmp_path, rebalance
+):
+    codes = prepare_fixture(monkeypatch)
+    frame = market(codes)
+    frame.loc[frame.Code != "72030", "RSI5"] = 60
+    monkeypatch.setattr(e.shared, "_features", lambda *args: frame)
+    seen = []
+
+    def public(project, signal, target, cutoff, refs, relevant, unrelated):
+        seen.append(relevant)
+        unrelated.append({"code": "55440", "note": "未分類"})
+        return set(), {"72030"}
+
+    monkeypatch.setattr(e.shared, "_public", public)
+    cfg = CFG if rebalance else dict(CFG, v=dict(CFG["v"], months=[]))
+    held = state([position("99990")])
+    doc = e.prepare(tmp_path, SIGNAL, TARGET, CUTOFF, held, cfg)
+    assert seen == [({"99990"} | (set(codes) if rebalance else {"72030"}))]
+    assert doc["ex_codes"] == ["72030"]
+    assert doc["d_orders"] == []
+    assert doc["unrelated_rights_notes"] == [{"code": "55440", "note": "未分類"}]
+
+
+def test_unknown_held_rights_still_block_settlement(monkeypatch, tmp_path):
+    prepare_fixture(monkeypatch)
+
+    def public(project, signal, target, cutoff, refs, relevant, unrelated):
+        assert "72030" in relevant
+        raise e.shared.UnknownRights([("72030", "その他")], set())
+
+    monkeypatch.setattr(e.shared, "_public", public)
+    doc = e.prepare(tmp_path, SIGNAL, TARGET, CUTOFF, state([position("72030")]), CFG)
+    assert not doc["d_ready"]
+    assert doc["corporate_unresolved"] == ["72030"]
+    assert doc["errors"][0]["strategy"] == "corporate"
+
+
+def _empty_decision():
+    return dict(
+        signal=SIGNAL,
+        target=TARGET,
+        prospective=True,
+        halt_at_decision=False,
+        recorded_at=(CUTOFF + timedelta(seconds=3)).isoformat(),
+        cutoff=CUTOFF.isoformat(),
+        config_hash="cfg",
+        d_ready=False,
+        v_ready=True,
+        watch_codes=[],
+        d_orders=[],
+        v_orders=[],
+        v_sell=[],
+        v_audit=[],
+        v_capital=3e6,
+        gate=dict(
+            v_rebalance_day=False, d_raw_signal_count=0, jsf_ready_at_0815=True, batch_error_count=1
+        ),
+        errors=[dict(strategy="corporate", reason="jpx_ex_rights_unknown_kind:55440:その他")],
+        refs=[{"dataset": "jpx", "sha256": "fixed"}],
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "held",
+        "candidate",
+        "rebalance",
+        "receipt",
+        "other_error",
+        "late_start",
+        "late_finish",
+        "new_order",
+        "other_code",
+        "unchanged_error",
+    ],
+)
+def test_only_empty_preopen_can_be_rechecked_with_same_receipts(tmp_path, case):
+    previous = _empty_decision()
+    saved = dict(state(), halt_active=False, last_mark=SIGNAL)
+    if case == "held":
+        saved["positions"] = [position("72030")]
+    if case == "candidate":
+        previous["gate"]["d_raw_signal_count"] = 1
+    if case == "rebalance":
+        previous["gate"]["v_rebalance_day"] = True
+    if case == "other_error":
+        previous["errors"].append({"strategy": "D", "reason": "missing"})
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE decisions(day TEXT PRIMARY KEY, body TEXT)")
+    db.execute("CREATE TABLE quarters(day TEXT PRIMARY KEY, body TEXT)")
+    db.execute("INSERT INTO decisions VALUES(?,?)", (TARGET, daily.journal.encoded(previous)))
+    journal = SimpleNamespace(
+        CONFIG_HASH="cfg", get_state=lambda db: saved, encoded=daily.journal.encoded
+    )
+    cfg = dict(CFG, v=dict(CFG["v"], months=[]))
+    now = CUTOFF + timedelta(minutes=45 if case == "late_start" else 20)
+
+    def prepare(project, signal, day, cutoff, state, cfg):
+        nonlocal now
+        assert cutoff == CUTOFF
+        doc = copy.deepcopy(previous)
+        doc["errors"] = [] if case != "unchanged_error" else doc["errors"]
+        doc["d_ready"] = True
+        doc["unrelated_rights_notes"] = [
+            {"code": "00000" if case == "other_code" else "55440", "note": "その他"}
+        ]
+        if case == "receipt":
+            doc["refs"][0]["sha256"] = "changed"
+        if case == "late_finish":
+            now = CUTOFF + timedelta(minutes=45)
+        if case == "new_order":
+            doc["v_sell"] = ["72030"]
+        return doc
+
+    def run():
+        return daily.observe(
+            tmp_path,
+            db,
+            SIGNAL,
+            TARGET,
+            lambda: now,
+            cfg,
+            journal=journal,
+            input_reader=SimpleNamespace(prepare=prepare),
+        )
+
+    result = run()
+    assert daily.event(db, "decisions", TARGET) == result
+    if case == "ok":
+        assert result["pre_recovery_decision"] == previous
+        assert result["gate"]["batch_error_count"] == 0
+        assert result["recorded_at"] == now.isoformat()
+        assert result["watch_codes"] == []
+    else:
+        assert result == previous
+    assert run() == result
+    db.close()

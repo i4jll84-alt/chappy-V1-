@@ -375,7 +375,7 @@ class _borrow:
         return False
 
 
-def _public(project, signal, target, cutoff, refs, relevant_codes=None):
+def _public(project, signal, target, cutoff, refs, relevant_codes=None, unrelated_notes=None):
     choices = []
     for path in (project / PUBLIC).glob("*/manifest.json"):
         meta = json.loads(path.read_bytes())
@@ -425,7 +425,7 @@ def _public(project, signal, target, cutoff, refs, relevant_codes=None):
             eligible.append((row, body))
     if len(eligible) != 1:
         raise ValueError(f"jpx_ex_rights_signal_publication_missing:{signal}")
-    ex_codes = _ex_rights(eligible[0][1], target, signal, relevant_codes)
+    ex_codes = _ex_rights(eligible[0][1], target, signal, relevant_codes, unrelated_notes)
     return blocked, ex_codes
 
 
@@ -469,7 +469,17 @@ def _right_note_kinds(note):
     return set().union(*(_right_note_kinds(part) for part in parts))
 
 
-def _ex_rights(body, target, publication, relevant_codes=None):
+class UnknownRights(ValueError):
+    """Relevant labels that prevented confirmation, alongside known share actions."""
+
+    def __init__(self, notes, actions):
+        self.notes = notes
+        self.actions = actions
+        code, note = notes[0]
+        super().__init__(f"jpx_ex_rights_unknown_kind:{code}:{note}")
+
+
+def _ex_rights(body, target, publication, relevant_codes=None, unrelated_notes=None):
     table = pd.read_excel(io.BytesIO(body), header=None, dtype=object)
     expected = f"{int(publication[:4])}/{int(publication[5:7])}/{int(publication[8:])}公表分"
     if table.empty or str(table.iat[0, 0]).strip() != expected:
@@ -491,6 +501,7 @@ def _ex_rights(body, target, publication, relevant_codes=None):
         names.index(k) for k in ("銘柄コード", "権利落日（普通取引）", "備考")
     )
     result = set()
+    unknown = []
     for _, row in table.iloc[header[0] + 1 :].iterrows():
         if row.isna().all():
             continue
@@ -517,10 +528,18 @@ def _ex_rights(body, target, publication, relevant_codes=None):
             kinds = _right_note_kinds(note)
         except ValueError as exc:
             if relevant_codes is not None and code not in relevant_codes:
+                if unrelated_notes is not None:
+                    unrelated_notes.append({"code": code, "note": note})
                 continue
-            raise ValueError(f"jpx_ex_rights_unknown_kind:{code}:{note}") from exc
+            if unrelated_notes is None:
+                raise ValueError(f"jpx_ex_rights_unknown_kind:{code}:{note}") from exc
+            # Finish checking all rows so a candidate cannot mask a held security.
+            unknown.append((code, note))
+            continue
         if kinds:
             result.add(code)
+    if unknown:
+        raise UnknownRights(unknown, result)
     return result
 
 

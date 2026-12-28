@@ -410,7 +410,11 @@ def test_unknown_public_rights_kind_is_a_hold_never_an_assumed_cancellation(kind
         inputs._ex_rights(body, TARGET, SIGNAL)
     # A non-stock outside the declared strategy universe is not a reason to
     # block eligible ordinary stocks. Its category is not guessed either.
-    assert inputs._ex_rights(body, TARGET, SIGNAL, {"67580"}) == set()
+    unrelated = []
+    assert inputs._ex_rights(body, TARGET, SIGNAL, {"67580"}, unrelated) == set()
+    assert unrelated == [{"code": "72030", "note": kind}]
+    with pytest.raises(ValueError, match="jpx_ex_rights_unknown_kind:72030"):
+        inputs._ex_rights(body, TARGET, SIGNAL, {"72030"}, [])
 
 
 @pytest.mark.parametrize(
@@ -513,3 +517,20 @@ def test_known_public_action_is_returned_even_outside_eligible_universe():
     # Eligibility only limits which unknown labels require a decision hold.
     # Known actions must remain visible for already held, now ineligible stocks.
     assert inputs._ex_rights(body, TARGET, SIGNAL, {"83060"}) == {"72030"}
+
+
+def test_plan_e_reports_all_affected_codes_without_dropping_other_actions():
+    notes = []
+    body = workbook(
+        [
+            (TARGET, "72030", "その他"),
+            (TARGET, "70010", "未確認"),
+            (TARGET, "67580", "分割"),
+            (TARGET, "61110", "その他"),
+        ]
+    )
+    with pytest.raises(inputs.UnknownRights) as error:
+        inputs._ex_rights(body, TARGET, SIGNAL, {"72030", "61110", "67580"}, notes)
+    assert error.value.notes == [("72030", "その他"), ("61110", "その他")]
+    assert error.value.actions == {"67580"}
+    assert notes == [{"code": "70010", "note": "未確認"}]
