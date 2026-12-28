@@ -88,7 +88,7 @@ def designation(end="-", current=False):
     ).encode()
 
 
-def public_fixture(project, *, released=False, observed=None):
+def public_fixture(project, *, released=False, observed=None, rows=()):
     folder = project / inputs.PUBLIC / "fixture"
     folder.mkdir(parents=True)
     observed = observed or CUTOFF - timedelta(hours=1)
@@ -99,7 +99,11 @@ def public_fixture(project, *, released=False, observed=None):
             designation(TARGET.replace("-", "/") if released else "-"),
         ),
         ("supervision-current", inputs.SUPERVISION + "index.html", designation(current=True)),
-        ("ex-rights", "https://www.jpx.co.jp/listing/others/ex-rights/a/20261202.xls", workbook()),
+        (
+            "ex-rights",
+            "https://www.jpx.co.jp/listing/others/ex-rights/a/20261202.xls",
+            workbook(rows),
+        ),
     ]
     sources = []
     for i, (label, url, body) in enumerate(files):
@@ -401,6 +405,33 @@ def test_credit_keeps_both_balance_dates_and_as_received_status(monkeypatch, tmp
     assert "preliminary_not_verified_final" in today.attrs["finality"]
     assert today.MarginLoan.iloc[0] == prev.MarginLoan.iloc[0] == 0
     assert len(refs) == 2
+
+
+def test_jpx_other_quarantine_is_separate_from_explicit_actions(tmp_path):
+    rows = [
+        (TARGET, "83060", "その他"),
+        (TARGET, "83060", "そ の 他"),
+        (TARGET, "10000", "配当"),
+        (TARGET, "20000", "分割・その他"),
+        (TARGET, "30000", "その他／配当"),
+        (SIGNAL, "40000", "その他"),
+    ]
+    public_fixture(tmp_path, rows=rows)
+    other, refs = {}, []
+    unrelated = []
+    _, explicit = inputs._public(
+        tmp_path, SIGNAL, TARGET, CUTOFF, refs, {"83060", "20000"}, unrelated, other
+    )
+    assert unrelated == [{"code": "30000", "note": "その他／配当"}]
+    assert explicit == {"20000"}
+    assert other == {"83060": {"その他"}, "20000": {"分割・その他"}, "30000": {"その他／配当"}}
+    assert any(r["label"] == "ex-rights" and r["sha256"] for r in refs)
+
+
+@pytest.mark.parametrize("note", ["その他・未確認", "その他不明", "その他／", "新分類"])
+def test_opt_in_does_not_guess_additional_labels(note):
+    with pytest.raises(ValueError, match="jpx_ex_rights_unknown_kind:72030"):
+        inputs._ex_rights(workbook([(TARGET, "72030", note)]), TARGET, SIGNAL, {"72030"}, [], {})
 
 
 @pytest.mark.parametrize("kind", ["その他", "未確認権利", "分割・その他"])

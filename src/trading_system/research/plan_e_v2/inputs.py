@@ -1,7 +1,7 @@
 """Plan E v2 inputs, isolated from the frozen Plan E v1 decision layer.
 
 Market, disclosure, corporate and JSF receipt validation reuse v1 readers.
-Only v2's quarter capital/retention and D coverage gate differ here.
+v2 also separates JPX's other ex-rights events from confirmed actions.
 """
 
 import math
@@ -13,6 +13,7 @@ import pandas as pd
 
 from .. import plan_e_inputs as frozen
 from .. import plan_e_sor as sor
+from .rights import disclosure_hints
 
 shared = frozen.shared
 JST = frozen.JST
@@ -257,9 +258,17 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
         if gate["v_rebalance_day"]:
             relevant.update(frame.loc[frame.IsEligible, "Code"])
         out["unrelated_rights_notes"] = []
+        other_rights = {}
         try:
             blocked, ex_codes = shared._public(
-                project, signal, target, cutoff, refs, relevant, out["unrelated_rights_notes"]
+                project,
+                signal,
+                target,
+                cutoff,
+                refs,
+                relevant,
+                out["unrelated_rights_notes"],
+                other_rights,
             )
         except shared.UnknownRights as exc:
             # Keep the entry gate closed but do not strand unrelated existing exits.
@@ -269,6 +278,26 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
             affected.update(transfers[c] for c in unknown if c in transfers)
             out["corporate_unresolved"] = sorted(set(out["corporate_unresolved"]) | affected)
             failed("corporate", exc)
+        other_held = held_codes.intersection(other_rights)
+        other_held.update(transfers[c] for c in other_rights if c in transfers)
+        if other_rights:
+            manifest_exclusions.update(other_rights)
+            out["corporate_excluded_codes"] = sorted(manifest_exclusions)
+            # A same-day split or transfer cannot explain a separate その他 event.
+            out["corporate_unresolved"] = sorted(set(out["corporate_unresolved"]) | other_held)
+            out["jpx_other_rights"] = [
+                dict(
+                    code=code,
+                    notes=sorted(notes),
+                    ex_date=target,
+                    publication=signal,
+                    disclosure_review=disclosure_hints(project, code, cutoff),
+                    action="held_review"
+                    if code in held_codes or code in transfers
+                    else "exclude_new_entry",
+                )
+                for code, notes in sorted(other_rights.items())
+            ]
         gate["d_excluded_by_corp_action"] = int(
             raw.Code.isin(blocked | ex_codes | manifest_exclusions).sum()
         )
@@ -282,7 +311,11 @@ def _prepare(project, signal, target, cutoff, state, cfg, *, morning):
                 "corporate_held",
                 ValueError("unresolved_held_corporate_action:" + ",".join(sorted(unresolved))),
             )
-        public_ok = corporate_receipt_ok and not any(e["strategy"] == "corporate" for e in errors)
+        public_ok = (
+            corporate_receipt_ok
+            and not other_held
+            and not any(e["strategy"] == "corporate" for e in errors)
+        )
     except ERRORS + (ImportError,) as exc:
         failed("corporate", exc)
     try:

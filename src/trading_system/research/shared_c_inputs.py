@@ -375,7 +375,16 @@ class _borrow:
         return False
 
 
-def _public(project, signal, target, cutoff, refs, relevant_codes=None, unrelated_notes=None):
+def _public(
+    project,
+    signal,
+    target,
+    cutoff,
+    refs,
+    relevant_codes=None,
+    unrelated_notes=None,
+    other_rights=None,
+):
     choices = []
     for path in (project / PUBLIC).glob("*/manifest.json"):
         meta = json.loads(path.read_bytes())
@@ -425,7 +434,9 @@ def _public(project, signal, target, cutoff, refs, relevant_codes=None, unrelate
             eligible.append((row, body))
     if len(eligible) != 1:
         raise ValueError(f"jpx_ex_rights_signal_publication_missing:{signal}")
-    ex_codes = _ex_rights(eligible[0][1], target, signal, relevant_codes, unrelated_notes)
+    ex_codes = _ex_rights(
+        eligible[0][1], target, signal, relevant_codes, unrelated_notes, other_rights
+    )
     return blocked, ex_codes
 
 
@@ -458,7 +469,11 @@ def _designations(body, *, history):
     return result
 
 
-def _right_note_kinds(note):
+def _right_note_kinds(note, *, allow_other=False):
+    # JPX's 備考 legend includes both free shares and subscription rights in
+    # その他. Only a reader able to quarantine the code can accept this label.
+    if allow_other and note == "その他":
+        return {"other"}
     if note in EX_RIGHT_NOTES:
         return {EX_RIGHT_NOTES[note]}
     if note in NON_ACTION_NOTES:
@@ -466,7 +481,7 @@ def _right_note_kinds(note):
     parts = re.split(r"[、,，・/／＋+&＆]", note)
     if len(parts) == 1 or any(not part for part in parts):
         raise ValueError("unknown_kind:" + note)
-    return set().union(*(_right_note_kinds(part) for part in parts))
+    return set().union(*(_right_note_kinds(part, allow_other=allow_other) for part in parts))
 
 
 class UnknownRights(ValueError):
@@ -479,7 +494,9 @@ class UnknownRights(ValueError):
         super().__init__(f"jpx_ex_rights_unknown_kind:{code}:{note}")
 
 
-def _ex_rights(body, target, publication, relevant_codes=None, unrelated_notes=None):
+def _ex_rights(
+    body, target, publication, relevant_codes=None, unrelated_notes=None, other_rights=None
+):
     table = pd.read_excel(io.BytesIO(body), header=None, dtype=object)
     expected = f"{int(publication[:4])}/{int(publication[5:7])}/{int(publication[8:])}公表分"
     if table.empty or str(table.iat[0, 0]).strip() != expected:
@@ -525,7 +542,7 @@ def _ex_rights(body, target, publication, relevant_codes=None, unrelated_notes=N
         # A known non-action never cancels an entry. Unknown publisher labels
         # cannot be silently converted to either an action or a safe absence.
         try:
-            kinds = _right_note_kinds(note)
+            kinds = _right_note_kinds(note, allow_other=other_rights is not None)
         except ValueError as exc:
             if relevant_codes is not None and code not in relevant_codes:
                 if unrelated_notes is not None:
@@ -536,7 +553,15 @@ def _ex_rights(body, target, publication, relevant_codes=None, unrelated_notes=N
             # Finish checking all rows so a candidate cannot mask a held security.
             unknown.append((code, note))
             continue
-        if kinds:
+        if "other" in kinds:
+            other_rights.setdefault(code, set()).add(note)
+            if (
+                unrelated_notes is not None
+                and relevant_codes is not None
+                and code not in relevant_codes
+            ):
+                unrelated_notes.append({"code": code, "note": note})
+        if kinds - {"other"}:
             result.add(code)
     if unknown:
         raise UnknownRights(unknown, result)

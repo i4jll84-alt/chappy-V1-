@@ -316,6 +316,53 @@ def test_corporate_new_entry_exclusion_and_counts_preserved(monkeypatch, tmp_pat
     assert out["v_candidate_audit"][0]["action"] == "corporate_action_new_entry_excluded"
 
 
+def other_public(*args):
+    args[-1]["72030"] = {"その他"}
+    return set(), set()
+
+
+def test_other_rights_only_blocks_new_entries_in_affected_stock(monkeypatch, tmp_path):
+    codes = prepare_fixture(monkeypatch)
+    monkeypatch.setattr(e.shared, "_public", other_public)
+    out = e.prepare(tmp_path, SIGNAL, TARGET, CUTOFF, state(), CFG)
+    assert out["d_ready"] and out["v_ready"] and not out["errors"]
+    assert {o["code"] for o in out["d_orders"]} == set(codes) - {"72030"}
+    assert not out["v_orders"] and not out["v_sell"]
+    assert out["gate"]["d_excluded_by_corp_action"] == 1
+    assert out["corporate_excluded_codes"] == ["72030"]
+    assert out["ex_codes"] == out["corporate_unresolved"] == []
+    assert out["jpx_other_rights"][0]["action"] == "exclude_new_entry"
+    assert out["v_candidate_audit"][0]["action"] == "corporate_action_new_entry_excluded"
+    evening = e.prepare_quarter(
+        tmp_path, SIGNAL, TARGET, datetime.fromisoformat(SIGNAL + "T18:00:00+09:00"), state(), CFG
+    )
+    assert evening["v_ready"] and not evening["v_orders"] and not evening["errors"]
+
+
+@pytest.mark.parametrize("events", [[], [dict(code="72030", effective_date=TARGET, type="split")]])
+def test_other_rights_holding_needs_its_own_evidence(monkeypatch, tmp_path, events):
+    prepare_fixture(monkeypatch)
+    monkeypatch.setattr(e.shared, "_public", other_public)
+    monkeypatch.setattr(e, "_corporate", lambda *a: (events, set(), "verified_receipt"))
+    out = e.prepare(tmp_path, SIGNAL, TARGET, CUTOFF, state([position("72030")]), CFG)
+    assert out["corporate_unresolved"] == ["72030"]
+    assert out["jpx_other_rights"][0]["action"] == "held_review"
+    assert not out["d_ready"] and not out["d_orders"]
+    assert any(r["strategy"] == "corporate_held" for r in out["errors"])
+    assert not out["v_sell"]
+
+
+def test_other_rights_transfer_target_blocks_original_holding(monkeypatch, tmp_path):
+    prepare_fixture(monkeypatch)
+    monkeypatch.setattr(e.shared, "_public", other_public)
+    transfer = dict(code="10000", new_code="72030", effective_date=TARGET, type="transfer")
+    monkeypatch.setattr(e, "_corporate", lambda *a: ([transfer], set(), "verified_receipt"))
+    out = e.prepare(tmp_path, SIGNAL, TARGET, CUTOFF, state([position("10000")]), CFG)
+    assert out["corporate_unresolved"] == ["10000"]
+    assert out["jpx_other_rights"][0]["action"] == "held_review"
+    assert not out["d_ready"] and not out["v_orders"]
+
+
 def test_nonrebalance_headwind_does_not_sell_or_change_v_capital(monkeypatch, tmp_path):
     prepare_fixture(monkeypatch, off=True)
 
@@ -394,7 +441,7 @@ def test_rights_scope_covers_every_holding_raw_candidate_and_rebalance(
     monkeypatch.setattr(e.shared, "_features", lambda *args: frame)
     seen = []
 
-    def public(project, signal, target, cutoff, refs, relevant, unrelated):
+    def public(project, signal, target, cutoff, refs, relevant, unrelated, other_rights):
         seen.append(relevant)
         unrelated.append({"code": "55440", "note": "未分類"})
         return set(), {"72030"}
@@ -412,7 +459,7 @@ def test_rights_scope_covers_every_holding_raw_candidate_and_rebalance(
 def test_unknown_held_rights_still_block_settlement(monkeypatch, tmp_path):
     prepare_fixture(monkeypatch)
 
-    def public(project, signal, target, cutoff, refs, relevant, unrelated):
+    def public(project, signal, target, cutoff, refs, relevant, unrelated, other_rights):
         assert "72030" in relevant
         raise e.shared.UnknownRights([("72030", "その他")], set())
 
