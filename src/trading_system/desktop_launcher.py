@@ -398,15 +398,49 @@ class Launcher:
             justify="left",
         ).pack(anchor="w", pady=(0, 12))
         actions = ttk.Frame(frame, style="Desk.TFrame")
-        actions.pack(fill="x")
+        actions.pack(fill="x", before=preparation)
         ttk.Button(
             actions,
             text="プログラム開始",
             style="Primary.Desk.TButton",
             command=self.start_research,
         ).pack(side="left", padx=(0, 10))
-        ttk.Button(actions, text="すべての取得を停止", command=self.stop_all).pack(side="left")
+        ttk.Button(
+            actions, text="本日の取得を停止", command=lambda: self.stop_all(today=True)
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="取得を無期限停止", command=self.stop_all).pack(side="left")
         ttk.Button(actions, text="設定", command=self.configure).pack(side="right")
+        ttk.Label(
+            frame,
+            text="本日停止は次の営業日に自動解除。無期限停止後の研究取得は「プログラム開始」で再開。",
+            wraplength=695,
+            justify="left",
+            style="Sheet.TLabel",
+        ).pack(anchor="w", pady=(4, 0), before=preparation)
+        from trading_system.morning_readiness import LABELS
+
+        self.morning_frame = ttk.LabelFrame(
+            frame, text="本日の売買準備状況", padding=(12, 8), style="Desk.TLabelframe"
+        )
+        self.morning_frame.pack(fill="x", pady=(9, 4), before=preparation)
+        self.morning_vars = {}
+        self.morning_future = None
+        self.morning_due = 0
+        for i, (key, label) in enumerate(LABELS.items()):
+            col = 2 * (i % 2)
+            ttk.Label(self.morning_frame, text=label, style="Sheet.TLabel").grid(
+                row=i // 2, column=col, sticky="w", padx=(0, 8), pady=3
+            )
+            var = tk.StringVar(value="確認中")
+            self.morning_vars[key] = var
+            ttk.Label(
+                self.morning_frame,
+                textvariable=var,
+                wraplength=234,
+                style="Sheet.TLabel",
+                foreground="#075C61" if key == "overall" else "#23384D",
+            ).grid(row=i // 2, column=col + 1, sticky="w", padx=(0, 12))
+            self.morning_frame.columnconfigure(col + 1, weight=1)
         other_actions = ttk.Frame(frame, style="Desk.TFrame")
         other_actions.pack(fill="x", pady=(8, 0))
         evening = ttk.LabelFrame(other_actions, text="夜の作業（16:30以降）", padding=(8, 4))
@@ -787,17 +821,34 @@ class Launcher:
         self.requested[broker] = requested
         self.stopping.discard(broker)
 
-    def stop_all(self):
+    def stop_all(self, *, today=False):
         from tkinter import messagebox
 
         for task, _, _ in self.vendor_tasks.values():
             task.cancel()
         self.vendor_tasks.clear()
         self.start_notes.clear()
+        from trading_system.rss_stop import stop_day
+
         failed = []
+        until = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+        retained = []
         for broker in CAPTURES:
             try:
-                request_stop(self.project, broker)
+                if today:
+                    root = collector_root(self.project, broker)
+                    # Do not shorten an earlier indefinite stop.
+                    if (root / "STOP.resuming").exists() or (
+                        (root / "STOP").exists() and not stop_day(root)
+                    ):
+                        retained.append(NAMES[broker])
+                    else:
+                        publish_stop(root, through=until)
+                        if not hasattr(self, "session_stops"):
+                            self.session_stops = set()
+                        self.session_stops.add(broker)
+                else:
+                    request_stop(self.project, broker)
             except OSError:
                 failed.append(NAMES[broker])
             else:
@@ -810,7 +861,13 @@ class Launcher:
             )
         else:
             self.message.set(
-                "証券会社の取得に停止を要求しました。夜の当日分保存は完了までお待ちください。"
+                (
+                    "本日分を停止。次の営業日の監視で自動解除します。"
+                    if today
+                    else "無期限停止。研究は「プログラム開始」、接続テストは「接続を確認」で再開。"
+                )
+                + (" 無期限停止を維持：" + "、".join(retained) if retained else "")
+                + " プランEと夜の保存は継続します。"
             )
 
     def configure(self):
@@ -872,10 +929,36 @@ class Launcher:
 
         ttk.Button(frame, text="設定を保存", command=save).pack(anchor="e", pady=8)
 
+    def refresh_morning(self):
+        from time import monotonic
+
+        from trading_system.morning_readiness import JST, view
+
+        if self.morning_future is not None:
+            if not self.morning_future.done():
+                return
+            try:
+                values = self.morning_future.result()
+            except Exception:
+                values = {"overall": "読取エラー・要確認"}
+            self.morning_future = None
+            for k, v in self.morning_vars.items():
+                v.set(values.get(k, "—"))
+        if monotonic() >= self.morning_due:
+            self.morning_due = monotonic() + 20
+            self.morning_future = self.daily_executor.submit(view, self.project, datetime.now(JST))
+
     def refresh(self):
+        if hasattr(self, "morning_frame"):
+            self.refresh_morning()
         self.refresh_research_starts()
         now = datetime.fromtimestamp(time_ns() / 1e9, UTC)
         for broker in CAPTURES:
+            if broker in getattr(self, "session_stops", ()):
+                root = collector_root(self.project, broker)
+                if not (root / "STOP").exists() and not (root / "STOP.resuming").exists():
+                    self.stopping.discard(broker)
+                    self.session_stops.discard(broker)
             try:
                 child = self.children.get(broker)
                 active = self.busy(broker)
@@ -930,6 +1013,18 @@ class Launcher:
                         text = (text + " ／ " if active else "") + self.start_notes[broker]
             except OSError:
                 text = "状態を確認できません。取得画面を確認してください。"
+            from trading_system.rss_stop import stop_day
+
+            root = collector_root(self.project, broker)
+            if (root / "STOP").exists() or (root / "STOP.resuming").exists():
+                until = stop_day(root)
+                text = (
+                    f"{until} 当日停止・次の営業日に自動解除"
+                    if until
+                    else "無期限停止・再開は「接続を確認」"
+                    if broker == "rakuten"
+                    else "無期限停止・再開は「プログラム開始」"
+                )
             self.status[broker].set(NAMES[broker] + "：" + text)
         self.refresh_daily_save()
         self.window.after(2000, self.refresh)

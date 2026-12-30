@@ -8,7 +8,7 @@ $healthUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $healthPrincipal = New-ScheduledTaskPrincipal -UserId $healthUser -LogonType Interactive -RunLevel Limited
 $healthDays = @('Monday','Tuesday','Wednesday','Thursday','Friday')
 $healthTriggers = @(
-    foreach ($healthAt in @('08:50','09:05','12:35','15:28')) {
+    foreach ($healthAt in @('07:30','07:35','07:45','08:00','08:15','08:20','08:25','08:30','08:35','08:40','08:45','08:50','08:55','09:05','12:35','15:28')) {
         $weekly = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $healthDays -At $healthAt
         if ($healthAt -in '09:05','12:35') {
             $minutes = if ($healthAt -eq '09:05') { 141 } else { 171 }
@@ -22,6 +22,7 @@ $healthTriggers = @(
 $healthSpecs = @(
     @{Name='JPX-IntradayHealth';Arguments='-B -X utf8 -m trading_system.intraday_health';Main=$true},
     @{Name='JPX-IntradayHealth-Desktop';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker gui';Main=$false},
+    @{Name='JPX-IntradayHealth-Kabu';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker kabu_recovery';Main=$false},
     @{Name='JPX-IntradayHealth-Rakuten';Arguments='-B -X utf8 -m trading_system.intraday_health_worker --broker panel';Main=$false}
 )
 $healthTasks = @()
@@ -32,7 +33,7 @@ foreach ($healthSpec in $healthSpecs) {
     $healthSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit $healthLimit -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $healthParams = @{
         Action=$healthAction;Principal=$healthPrincipal;Settings=$healthSettings
-        Description='Local intraday checks: 08:50 preflight; every five minutes during market sessions, final check 15:28 JST. No Codex dependency, no live orders. Exchange calendar and manual stops respected.'
+        Description='Local intraday checks: 07:30-08:55 preflight; every five minutes during market sessions, final check 15:28 JST. No Codex dependency, no live orders. Exchange calendar and manual stops respected.'
     }
     if ($healthSpec.Main) { $healthParams.Trigger = $healthTriggers }
     $healthTask = New-ScheduledTask @healthParams

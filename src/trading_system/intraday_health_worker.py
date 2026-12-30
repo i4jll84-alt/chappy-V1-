@@ -11,14 +11,51 @@ from trading_system import desktop_launcher as launcher
 from trading_system import intraday_health as health
 
 
+def dispatch_capture(broker, project):
+    """Re-use the two installed, interactive read-only jobs. Reject a different action."""
+    import os
+    import subprocess
+
+    task, module = {
+        "panel": ("JPX-PairedIntraday-Capture", "trading_system.research.paired_start"),
+        "kabu_recovery": ("JPX-PlanE-MUFG-Paper", "trading_system.research.plan_e_sor_capture"),
+    }[broker]
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    cmd = (
+        "$ErrorActionPreference='Stop';"
+        f"$t=Get-ScheduledTask -TaskName '{task}' -TaskPath '\\';"
+        "$a=$t.Actions; if ($a.Count -ne 1 -or $a[0].WorkingDirectory -ne $env:V1_HEALTH_ROOT "
+        "-or $a[0].Execute -notin @((Join-Path $env:V1_HEALTH_ROOT '.venv\\Scripts\\python.exe'),"
+        "(Join-Path $env:V1_HEALTH_ROOT '.venv\\Scripts\\pythonw.exe')) "
+        f"-or $a[0].Arguments -ne '-B -X utf8 -m {module}') {{ throw 'unexpected task action' }};"
+        "if ($t.State -eq 'Ready') { Start-ScheduledTask -InputObject $t }"
+    )
+    subprocess.run(
+        [str(shell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", cmd],
+        env={**os.environ, "V1_HEALTH_ROOT": str(project.resolve())},
+        capture_output=True,
+        timeout=20,
+        check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
 def run(project, broker, *, clock=health.now):
-    if broker not in health.TASKS:
+    kabu = broker == "kabu_recovery"
+    if broker not in health.TASKS or (kabu and not health.monitor_kabu(project)):
         raise ValueError("unknown_health_worker")
-    root = project / "data" / health.FOLDERS[broker]
+    root = project / "data" / ("mufg-panel" if kabu else health.FOLDERS[broker])
     moment = clock()
-    if (project / "data/intraday-health/STOP").exists():
+
+    def disabled():
+        return (project / "data/intraday-health/STOP").exists()
+
+    def stopped():
+        return any((root / name).exists() for name in ("STOP", "STOP.resuming"))
+
+    if disabled():
         return "disabled"
-    start = health.walltime(9, 5)
+    start = health.walltime(9, 5) if broker == "gui" else health.walltime(7, 30)
     if (
         moment.weekday() >= 5
         or not start <= moment.time() < health.walltime(15, 25)
@@ -27,16 +64,45 @@ def run(project, broker, *, clock=health.now):
         return "outside_checks"
     if not health.calendar_state(project, moment):
         return "market_closed"
-    if any((root / name).exists() for name in ("STOP", "STOP.resuming")):
+    if stopped():
         return "manual_stop"
     active = launcher.lock_active(root / "writer.lock")
     if broker == "gui":
         if not active:
             launcher.main()
         return "desktop_present"
+    settings = health.read_json(project / "data/desktop-launcher/settings.json")
+    settings = launcher.validate_settings(settings) if settings else launcher.default_settings()
+    if kabu:
+        from trading_system.research.plan_e_sor_capture import listening
+
+        status = health.read_json(root / "status.json", {})
+        if active and status.get("state") in {"prompt", "authenticating", "waiting_for_plan"}:
+            return "operator_or_plan_pending"
+        if not listening():
+            launcher.ensure_broker_app(project, "mufg_esmart", Path(settings["mufg_app"]))
+        if clock().time() < health.walltime(7, 35):
+            return "station_prepared"
+        if active or launcher.lock_active(
+            project / "data/plan-forward/accounts/E/mufg/writer.lock"
+        ):
+            return "session_present"
+        if str(status.get("updated_at", ""))[:10] == str(moment.date()) and (
+            status.get("reason")
+            in {"prompt_closed", "credential_not_entered", "invalid_password_format"}
+            or str(status.get("reason")).startswith("token_")
+        ):
+            return "operator_required"
+        if disabled() or stopped():
+            return "manual_stop"
+        dispatch_capture(broker, project)
+        return "capture_requested"
+    launcher.ensure_broker_app(project, "rakuten", Path(settings["rakuten_app"]))
+    if disabled() or stopped():
+        return "manual_stop"
     if active:
-        # Allow the recorder's verified book recovery to complete before escalating.
-        opening = 900 if moment.hour < 12 else 1230
+        pre = moment.hour < 9
+        opening = "pre" if pre else 900 if moment.hour < 12 else 1230
         folder = root / "feed-recovery"
         prefix = f"{moment.date()}-{opening}"
         for suffix in ("-retry", ""):
@@ -48,41 +114,61 @@ def run(project, broker, *, clock=health.now):
         restart = folder / (prefix + "-restart.json")
         if restart.exists():
             return "restart_limit_reached"
-    settings = health.read_json(project / "data/desktop-launcher/settings.json")
-    settings = launcher.validate_settings(settings) if settings else launcher.default_settings()
-    source, field = "rakuten", "rakuten_app"
-    launcher.ensure_broker_app(project, source, Path(settings[field]))
-    if active:
         status = health.read_json(root / "status.json", {})
-        if broker == "panel" and status.get("reason") in health.REOPEN:
+        current = health.snapshot(project, moment)["components"]["panel"]
+        disconnected = "rss_disconnected" in current["issues"]
+        if pre and clock().time() >= health.walltime(8, 45):
+            return "opening_restart_deferred"
+        if status.get("reason") in health.REOPEN or (pre and disconnected and not record):
             import os
 
             from trading_system.research.daytrade_universe import panel_location
-            from trading_system.research_panel import configuration
+            from trading_system.research_panel import close_paired_book, configuration
 
-            _, book = configuration(panel_location(root, moment.date()))
+            folder_today = panel_location(root, moment.date())
+            if folder_today == root:
+                return "daily_panel_missing"
+            _, book = configuration(folder_today)
+            if disabled() or stopped():
+                return "manual_stop"
+            if pre:
+                health.save(
+                    folder / (prefix + ".json"),
+                    {"at": moment.isoformat(), "state": "reopen_requested"},
+                )
+                if (
+                    disconnected
+                    and status.get("reason") not in health.REOPEN
+                    and not close_paired_book(book)
+                ):
+                    return "reopen_not_completed"
+            if disabled() or stopped():
+                return "manual_stop"
             os.startfile(str(book))
             return "workbook_open_requested"
-        current = health.snapshot(project, moment)["components"][broker]
-        stale = any(
-            x in current["issues"] for x in ("saved_observations_stale", "market_data_stale")
-        )
-        if not stale:
+        if not any(
+            x in current["issues"]
+            for x in (
+                "saved_observations_stale",
+                "market_data_stale",
+                "rss_disconnected",
+                "rss_subscription_unconfirmed",
+            )
+        ):
             return "collector_already_active"
         if (
-            "saved_observations_stale" not in current["issues"]
+            not pre
+            and "saved_observations_stale" not in current["issues"]
             and "feed_stalled" in status
             and status.get("state") == "read"
             and not (folder / (prefix + "-retry.json")).exists()
             and (status.get("feed_stalled") or not status.get("streaming_charts"))
         ):
             return "waiting_for_book_recovery"
-        if moment.time() >= health.walltime(15, 25):
-            return "close_auction_restart_deferred"
         from trading_system.capture_control import request_restart
 
-        if (project / "data/intraday-health/STOP").exists():
-            return "disabled"
+        if disabled() or stopped():
+            return "manual_stop"
         health.save(restart, {"at": moment.isoformat(), "state": "restart_requested"})
         request_restart(root, moment)
         for _ in range(60):
@@ -91,17 +177,12 @@ def run(project, broker, *, clock=health.now):
             time.sleep(1)
         else:
             return "cooperative_restart_pending"
-        if (root / "STOP").exists() or (root / "STOP.resuming").exists():
-            return "manual_stop"
-        if (
-            clock().time() >= health.walltime(15, 25)
-            or (project / "data/intraday-health/STOP").exists()
-        ):
-            return "outside_checks"
-    from trading_system.research.paired_start import main
-
-    main()
-    return "collector_completed"
+    if disabled() or stopped():
+        return "manual_stop"
+    if clock().time() >= health.walltime(15, 25):
+        return "outside_checks"
+    dispatch_capture(broker, project)
+    return "capture_requested"
 
 
 def main(argv=None):

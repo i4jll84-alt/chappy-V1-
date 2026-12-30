@@ -28,7 +28,7 @@ def state(done=(), retry=False, next_at=None):
 @pytest.mark.parametrize(
     "moment,previous,expected",
     [
-        ("2026-11-24T08:49:59+09:00", {}, "before_checks"),
+        ("2026-11-24T07:29:59+09:00", {}, "before_checks"),
         ("2026-11-24T09:30:00+09:00", {}, "due"),
         ("2026-11-24T10:00:00+09:00", state(["09:30"]), "due"),
         ("2026-11-24T10:30:00+09:00", state(["09:30"]), "due"),
@@ -203,7 +203,7 @@ def test_missing_database_allows_stopped_collector_start(tmp_path):
     assert "inspection_unavailable" not in snap["components"]["panel"]["issues"]
     starter = Mock()
     h.recovery_actions(snap, starter)
-    assert {x.args[0] for x in starter.call_args_list} == set(h.TASKS)
+    assert {x.args[0] for x in starter.call_args_list} == {"gui", "panel"}
 
 
 def test_lunch_quote_age_and_future_old_date_validation():
@@ -334,8 +334,6 @@ def test_rakuten_saves_current_frame_before_cooperative_restart(tmp_path, monkey
 
 
 def test_stopped_worker_starts_rakuten_with_migrated_settings(tmp_path, monkeypatch):
-    from trading_system.research import paired_start
-
     old = {
         "brokers": ["mufg_esmart"],
         "rakuten_app": "C:/Custom/Rakuten.exe",
@@ -346,11 +344,11 @@ def test_stopped_worker_starts_rakuten_with_migrated_settings(tmp_path, monkeypa
     monkeypatch.setattr(worker.launcher, "lock_active", lambda _: False)
     ensure, rss = Mock(), Mock()
     monkeypatch.setattr(worker.launcher, "ensure_broker_app", ensure)
-    monkeypatch.setattr(paired_start, "main", rss)
-    assert worker.run(tmp_path, "panel", clock=at) == "collector_completed"
+    monkeypatch.setattr(worker, "dispatch_capture", rss)
+    assert worker.run(tmp_path, "panel", clock=at) == "capture_requested"
     assert ensure.call_args.args[1] == "rakuten"
     assert str(ensure.call_args.args[2]).replace("\\", "/") == old["rakuten_app"]
-    rss.assert_called_once()
+    rss.assert_called_once_with("panel", tmp_path)
 
 
 def test_installation_without_local_collector_never_starts_legacy_task(tmp_path):
@@ -421,7 +419,10 @@ def test_board_health_reports_actual_receipt_timestamp(tmp_path, seconds, stale)
 
 
 def test_afternoon_checks_continue_and_end_before_close(tmp_path):
-    assert len(h.SLOTS) == 66
+    assert len(h.SLOTS) == 78
+    assert h.SLOTS[0] == "07:30"
+    assert len([s for s in h.SLOTS if s >= "09:05"]) == 65
+    assert {"08:45", "08:50", "08:55"} <= set(h.SLOTS)
     done = state(["09:30", "10:30"])
     for slot in h.SLOTS:
         moment = at(f"2026-11-24T{slot}:00+09:00")

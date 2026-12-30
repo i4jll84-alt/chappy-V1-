@@ -17,6 +17,7 @@ HOOK = re.compile(r"https://discord\.com/api/webhooks/[0-9]{15,22}/[A-Za-z0-9._-
 LABELS = {
     "gui": "ツール本体の稼働を確認できません",
     "panel": "楽天RSSの取得異常。ログインとExcelのRSS接続を確認",
+    "paper": "ペーパー判定または対象の板が未確認。V1の売買準備状況を確認",
     "kabu_panel": "カブコムの板更新を確認できません",
     "kabu_input": "カブコムのAPIパスワード入力を確認",
     "kabu_auth": "カブコムのログイン・API認証を確認",
@@ -26,6 +27,7 @@ LABELS = {
 }
 NAMES = {
     "panel": "楽天RSS",
+    "paper": "ペーパー判定・対象の板",
     "kabu_panel": "カブコムの板取得",
     "gui": "ツール本体",
     "monitor": "定時点検",
@@ -137,7 +139,11 @@ def station_events(start, end, previous, *, folder=None):
 def classify(snapshot):
     issues = {}
     for key, item in snapshot["components"].items():
-        if key not in NAMES or item.get("manual_stop"):
+        if (
+            key not in NAMES
+            or item.get("manual_stop")
+            or item.get("issues") == ["station_preparing"]
+        ):
             continue
         if any(s.startswith(key + ":") for s in snapshot["issues"]) or item.get("issues"):
             label = key
@@ -187,6 +193,9 @@ def render(events):
             raise ValueError("invalid_time")
         if kind == "problem":
             lines.append(f"{at}　要確認　{LABELS[label]}")
+        elif kind in ("remind", "urgent"):
+            level = "寄付前・至急確認" if kind == "urgent" else "未解消・再確認"
+            lines.append(f"{at}　{level}　{LABELS[label]}")
         elif kind in ("recovered", "transient"):
             action = "復旧" if kind == "recovered" else "異常検知後に復旧"
             lines.append(f"{at}　{action}　{NAMES[label]}")
@@ -196,7 +205,7 @@ def render(events):
 def process(root, report, prior, *, network=dhcp_events, deliver=send, station=station_events):
     today = report["next"]["date"]
     end = datetime.fromisoformat(report["finished_at"])
-    start = end.replace(hour=8, minute=45, second=0, microsecond=0)
+    start = end.replace(hour=7, minute=30, second=0, microsecond=0)
     if prior.get("date") == today and prior.get("checked_at"):
         start = max(start, datetime.fromisoformat(prior["checked_at"]))
     try:
@@ -210,8 +219,23 @@ def process(root, report, prior, *, network=dhcp_events, deliver=send, station=s
     state_file = root / "alerts" / (today + ".json")
     state = json.loads(state_file.read_bytes()) if state_file.exists() else {}
     current, events = changes(report, state.get("open", {}))
+    if report.get("schedule", {}).get("slot") == "07:30":
+        # The first probe may intentionally precede process startup.
+        events = [event for event in events if event[0] != "transient"]
     clock = end.strftime("%H:%M:%S")
     pending = state.get("pending", [])
+    slot = report.get("schedule", {}).get("slot")
+    notified = state.get("reminder_slots", [])
+    if slot in {"08:45", "08:55"} and slot not in notified:
+        active = classify(report.get("after", {"components": {}, "issues": []}))
+        if "after" not in report:
+            active = {"monitor": "monitor"}
+        for key, label in active.items():
+            if label and label == current.get(key) and ("problem", label) not in events:
+                events.append(("urgent" if slot == "08:55" else "remind", label))
+        if slot == "08:55":
+            events = [("urgent" if kind == "problem" else kind, key) for kind, key in events]
+        state["reminder_slots"] = notified + [slot]
     pending.extend([clock, kind, key] for kind, key in events)
     if times and times[-1] != state.get("last_dhcp"):
         pending.append([times[-1], "problem", "dhcp"])

@@ -6,11 +6,13 @@ from time import sleep
 from uuid import uuid4
 
 
-def publish_stop(root):
+def publish_stop(root, *, through=None):
     """Retry brief Windows sharing conflicts; report a persistent failure to the caller."""
     root.mkdir(parents=True, exist_ok=True)
     stop = root / "STOP"
     token = uuid4().hex
+    if through is not None:
+        token = f"day:{through.isoformat()}:{token}"
     for attempt in range(51):
         try:
             stop.write_text(token, encoding="ascii")
@@ -66,3 +68,36 @@ def can_start(root, ticket):
         return False
     claim.unlink()
     return not stop.exists()
+
+
+def stop_day(root):
+    """Only our strict dated format can expire. Legacy and unreadable stops persist."""
+    import re
+    from datetime import date
+
+    try:
+        marker = root / "STOP"
+        if marker.stat().st_size != 47 or (root / "STOP.resuming").exists():
+            return None
+        match = re.fullmatch(rb"day:(\d{4}-\d{2}-\d{2}):[0-9a-f]{32}", marker.read_bytes())
+        return date.fromisoformat(match[1].decode("ascii")) if match else None
+    except (OSError, ValueError):
+        return None
+
+
+def expire_session_stops(project, session):
+    """Call only after a positive exchange calendar check. Never acknowledge a new stop."""
+    from trading_system.brokers.locking import single_writer
+
+    for folder in ("rss-panel", "rss-continuous", "mufg-panel"):
+        root = project / "data" / folder
+        if not (root / "STOP").is_file():
+            continue
+        try:
+            with single_writer(root):
+                ticket = stop_ticket(root / "STOP")
+                day = stop_day(root)
+                if day and day < session and not (root / "STOP.resuming").exists():
+                    can_start(root, ticket)
+        except (OSError, ValueError):
+            continue

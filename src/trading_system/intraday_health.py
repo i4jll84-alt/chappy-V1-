@@ -22,6 +22,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 TASKS = {
     "gui": "JPX-IntradayHealth-Desktop",
     "panel": "JPX-IntradayHealth-Rakuten",
+    "kabu_recovery": "JPX-IntradayHealth-Kabu",
 }
 FOLDERS = {"gui": "desktop-launcher", "panel": "rss-panel"}
 REOPEN = {"workbook_not_found", "excel_not_registered"}
@@ -59,7 +60,21 @@ def trading_age(value, moment):
 
 
 SLOTS = (
-    ("08:50",)
+    (
+        "07:30",
+        "07:35",
+        "07:45",
+        "08:00",
+        "08:15",
+        "08:20",
+        "08:25",
+        "08:30",
+        "08:35",
+        "08:40",
+        "08:45",
+        "08:50",
+        "08:55",
+    )
     + tuple(
         f"{minute // 60:02}:{minute % 60:02}"
         for start, end in ((545, 685), (755, 925))
@@ -140,6 +155,31 @@ def data_health(project, broker, moment, *, target_symbols=31):
     saved_age = (moment - stamp(rows[0][1])).total_seconds()
     if not -5 <= saved_age <= 180:
         result["issues"].append("saved_observations_stale")
+    if moment.time() < walltime(9):
+        # A live subscription is evidence of transport, not of an opening print.
+        recent = set()
+        disconnected = set()
+        for _, ts, state, raw in rows:
+            if state != "read" or not raw or not -5 <= (moment - stamp(ts)).total_seconds() <= 120:
+                continue
+            for x in json.loads(gzip.decompress(raw)).get("items", []):
+                code = x.get("symbol")
+                if not code or code in recent or code in disconnected:
+                    continue
+                if x.get("chart_status") == "connection_required":
+                    disconnected.add(code)
+                elif x.get("chart_status") == "streaming":
+                    recent.add(code)
+        result.update(
+            recent_symbols=len(recent),
+            connection_required=len(disconnected),
+            target_symbols=target_symbols,
+        )
+        if disconnected:
+            result["issues"].append("rss_disconnected")
+        elif not recent:
+            result["issues"].append("rss_subscription_unconfirmed")
+        return result
     stamps, symbols = [], set()
     for row in rows:
         if (moment - stamp(row[1])).total_seconds() > 300 or not row[3]:
@@ -214,6 +254,9 @@ def kabu_health(root, moment, active):
         if not item["active"]:
             issues.append("process_not_running")
         info = read_json(root / "status.json", {})
+        if not info:
+            issues.append("no_status")
+            return item
         if stamp(info["updated_at"]).date() != moment.date():
             issues.append("status_not_today")
             return item
@@ -236,8 +279,15 @@ def kabu_health(root, moment, active):
         with closing(
             sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
         ) as db:
+            # Older local schemas have no symbol field.
+            column = (
+                "symbol"
+                if any(r[1] == "symbol" for r in db.execute("PRAGMA table_info(samples)"))
+                else "NULL"
+            )
             rows = db.execute(
-                "SELECT id,known_at,quality,trade_time FROM samples ORDER BY id DESC LIMIT 128"
+                f"SELECT id,known_at,quality,trade_time,{column} FROM samples "
+                "ORDER BY id DESC LIMIT 256"
             ).fetchall()
         good = [
             row
@@ -248,7 +298,17 @@ def kabu_health(root, moment, active):
         if not good:
             issues.append("saved_observations_stale")
             return item
-        item["data"].update(latest_id=good[0][0], latest_saved_at=good[0][1])
+        item["data"].update(
+            latest_id=good[0][0],
+            latest_saved_at=good[0][1],
+            recent_symbols=len({r[4] for r in good if r[4]}),
+        )
+        if (
+            walltime(8, 30) <= moment.time() < walltime(9)
+            and column == "symbol"
+            and item["data"]["recent_symbols"] < (item.get("target_symbols") or 0)
+        ):
+            issues.append("incomplete_reception")
         if moment.time() >= walltime(9, 5):
             current = [
                 stamp(row[3]) for row in good if row[3] and trading_age(row[3], moment) <= 300
@@ -276,10 +336,34 @@ def snapshot(project, moment=None, *, active=None):
     result = {"checked_at": moment.isoformat(), "components": {}, "issues": []}
     if monitor_kabu(project):
         kabu = kabu_health(project / "data/mufg-panel", moment, active)
+        kabu["recoverable_installation"] = True
+        if (
+            moment.time() < walltime(7, 35)
+            and not kabu.get("active")
+            and not kabu["manual_stop"]
+            and "inspection_unavailable" not in kabu["issues"]
+        ):
+            kabu["issues"] = ["station_preparing"]
+        if (
+            moment.time() < walltime(8, 20)
+            and kabu.get("active")
+            and kabu.get("state") == "waiting_for_plan"
+        ):
+            kabu["issues"] = [
+                s
+                for s in kabu["issues"]
+                if s
+                not in (
+                    "collector_not_recording",
+                    "saved_observations_stale",
+                    "no_saved_observations",
+                )
+            ]
         result["components"]["kabu_panel"] = kabu
-        result["issues"].extend("kabu_panel:" + problem for problem in kabu["issues"])
+        if kabu["issues"] != ["station_preparing"]:
+            result["issues"].extend("kabu_panel:" + problem for problem in kabu["issues"])
     for broker, folder in FOLDERS.items():
-        if moment.time() < walltime(9):
+        if moment.time() < walltime(9) and broker == "gui":
             continue
         root = project / "data" / folder
         item = {"active": False, "issues": [], "manual_stop": False}
@@ -298,7 +382,7 @@ def snapshot(project, moment=None, *, active=None):
                 if status.get("state") in {"failed", "needs_review", "not_started", "stopped"}:
                     item["issues"].append("collector_not_recording")
                 observed_at = moment + timedelta(seconds=time.monotonic() - started)
-                if status.get("feed_stalled"):
+                if status.get("feed_stalled") and moment.time() >= walltime(9):
                     item["issues"].append("feed_stalled")
                 if status.get("research_panel_issue"):
                     item["issues"].append("research_panel_unavailable")
@@ -306,6 +390,10 @@ def snapshot(project, moment=None, *, active=None):
                     project, broker, observed_at, target_symbols=item["target_symbols"]
                 )
                 item["issues"].extend(item["data"]["issues"])
+                if walltime(8, 30) <= moment.time() < walltime(9) and (
+                    item["data"].get("recent_symbols") or 0
+                ) < (item["target_symbols"] or 0):
+                    item["issues"].append("incomplete_reception")
                 item["board"] = board_health(project, status, observed_at)
                 item["issues"].extend(item["board"]["issues"])
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
@@ -313,6 +401,27 @@ def snapshot(project, moment=None, *, active=None):
             item["error_type"] = type(exc).__name__
         result["components"][broker] = item
         result["issues"].extend(f"{broker}:{issue}" for issue in item["issues"])
+    if moment.time() < walltime(9) and (project / "config/forward-plans.json").is_file():
+        from trading_system.morning_readiness import readiness
+
+        try:
+            result["readiness"] = readiness(project, moment, result["components"])
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            sqlite3.Error,
+            OverflowError,
+        ):
+            result["readiness"] = dict(
+                state="attention", due=["unverified"], labels={"overall": "要確認・記録不明"}
+            )
+        due = result["readiness"]["due"]
+        # Keep an explicit healthy entry so an earlier warning can be closed.
+        result["components"]["paper"] = {"issues": due}
+        result["issues"].extend("paper:" + key for key in due)
     result["healthy"] = not result["issues"]
     return result
 
@@ -339,10 +448,21 @@ def start_task(broker):
     )
 
 
-def recovery_actions(before, starter):
+def recovery_actions(before, starter, budget=None, moment=None):
+    # Caps apply to actual dispatch attempts across monitor restarts.
+    if budget is None:
+        budget = {}
+    phase = "am" if not moment or moment.hour < 12 else "pm"
+    if moment and moment.hour < 9:
+        phase = "pre"
     actions = []
     for broker, item in before["components"].items():
-        if broker not in TASKS or item["manual_stop"] or "inspection_unavailable" in item["issues"]:
+        kabu = broker == "kabu_panel" and item.get("recoverable_installation")
+        if (
+            (broker not in TASKS and not kabu)
+            or item.get("manual_stop")
+            or "inspection_unavailable" in item["issues"]
+        ):
             continue
         recoverable = (
             not item["active"]
@@ -350,14 +470,46 @@ def recovery_actions(before, starter):
             or (
                 broker != "gui"
                 and any(
-                    x in item["issues"] for x in ("saved_observations_stale", "market_data_stale")
+                    x in item["issues"]
+                    for x in (
+                        "saved_observations_stale",
+                        "market_data_stale",
+                        "rss_disconnected",
+                        "rss_subscription_unconfirmed",
+                    )
                 )
             )
         )
+        if kabu:
+            # A live capture owns the token. Do not replace its authentication.
+            if (
+                item.get("state") in ("prompt", "authenticating", "waiting_for_plan")
+                and item["active"]
+            ):
+                continue
+            if item.get("reason") in (
+                "credential_not_entered",
+                "prompt_closed",
+                "invalid_password_format",
+            ) or str(item.get("reason")).startswith("token_"):
+                continue
+            recoverable = recoverable or item.get("state") == "waiting_for_station"
         if not recoverable:
             continue
+        if (
+            broker == "panel"
+            and item.get("active")
+            and moment
+            and "08:45" <= moment.strftime("%H:%M") < "09:00"
+        ):
+            continue
+        key = f"{phase}:{broker}"
+        limit = 4 if phase == "pre" else 3
+        if budget.get(key, 0) >= limit:
+            continue
+        budget[key] = budget.get(key, 0) + 1
         try:
-            starter(broker)
+            starter("kabu_recovery" if kabu else broker)
             actions.append({"component": broker, "state": "worker_requested"})
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             actions.append(
@@ -400,14 +552,20 @@ def run(
         report = {"started_at": moment.isoformat(), "schedule": decision, "actions": []}
         day = moment.date().isoformat()
         prior = previous if previous.get("date") == day else {}
+        budget = (
+            dict(prior.get("dispatches", {})) if isinstance(prior.get("dispatches"), dict) else {}
+        )
         try:
             if not session_check(project, moment):
                 return {"state": "market_closed", "date": day}
+            from trading_system.rss_stop import expire_session_stops
+
+            expire_session_stops(project, moment.date())
             before = probe(project, moment)
             report["before"] = before
             if clock().time() < walltime(15, 25) and not (root / "STOP").exists():
-                report["actions"] = recovery_actions(before, starter)
-            sleeper(75 if report["actions"] else 20)
+                report["actions"] = recovery_actions(before, starter, budget, moment)
+            sleeper((35 if moment.hour < 9 else 75) if report["actions"] else 20)
             after = probe(project, clock())
             # A recent status alone cannot prove that the collector is advancing.
             for broker in ("panel", "kabu_panel"):
@@ -417,7 +575,15 @@ def run(
                 new = after["components"][broker].get("data", {}).get("latest_id")
                 if old is not None and new is not None and new <= old:
                     after["issues"].append(f"{broker}:no_progress_during_verification")
+                    if "readiness" in after:
+                        after["readiness"]["state"] = "attention"
+                        after["readiness"]["stalled"] = broker
             after["healthy"] = not after["issues"]
+            if "readiness" in after:
+                if after["issues"]:
+                    after["readiness"]["state"] = "attention"
+                    after["readiness"]["labels"]["overall"] = "要確認"
+                save(root / "preopen" / (day + ".json"), after["readiness"])
             report["after"] = after
             healthy = after["healthy"]
             report["state"] = "healthy" if healthy else "needs_attention"
@@ -428,6 +594,7 @@ def run(
         state = {
             "date": day,
             "mandatory_checked": done,
+            "dispatches": budget,
             "needs_retry": not healthy,
             "next_retry": next_retry(clock()) if not healthy else None,
             "next_mandatory": next_retry(clock()),
