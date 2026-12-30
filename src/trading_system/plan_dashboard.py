@@ -680,6 +680,10 @@ class PlanDashboard:
                 justify="left",
             ).pack(anchor="w", pady=2)
         self.add_holdings(notebook)
+        if self.e_only or has_f:
+            from trading_system.candidate_panel import CandidatePanel
+
+            self.candidate_panel = CandidatePanel(notebook, project)
         self.wheel = notebook.winfo_toplevel().bind("<MouseWheel>", self.scroll_page, add=True)
         self.timer = tab.after_idle(self.on_startup)
         tab.bind("<Destroy>", self.on_destroy, add=True)
@@ -1107,6 +1111,8 @@ class PlanDashboard:
         rec, rec_issue = read_report(self.root / "recovery/latest.json")
         now = datetime.now(JST)
         day = now.date().isoformat()
+        if hasattr(self, "candidate_panel"):
+            self.candidate_panel.refresh(now)
         expired = now.time() >= time(9)
         proof, proof_issue = morning_check(self.root, day)
         values = (
