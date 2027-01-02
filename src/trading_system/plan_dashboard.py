@@ -20,6 +20,7 @@ from trading_system.plan_forward import STATUS_LABELS, display_status, include_p
 from trading_system.plan_holdings import HoldingsReader, ordered_accounts, positive
 from trading_system.plan_performance import PROFIT_COLOURS, performance, profit_display, profit_tag
 from trading_system.plan_schedule import EVENING_CHECK
+from trading_system.research.plan_a_r4 import desktop as plan_a_desktop
 
 JST = ZoneInfo("Asia/Tokyo")
 PREOPEN_CHECK = time(7, 40)
@@ -171,6 +172,8 @@ def account_line(plan):
         label = "DD停止・既存建玉の出口継続"
     elif risk_visible and plan.get("risk_state") == "YELLOW_INSPECT":
         label = "DD警戒・要点検"
+    if plan.get("adapter") == "plan_a_r4" and plan.get("desktop"):
+        label = plan["desktop"]["label"]
     count = plan.get("positions")
     if isinstance(count, (dict, list)):
         count = len(count)
@@ -510,7 +513,11 @@ class PlanDashboard:
         from trading_system.research.plan_f_report import present
 
         has_f = present(project)
-        title = "プランEの稼働状況" if self.e_only and not has_f else "各プランの稼働状況"
+        has_a = (project / "config/plan-a-r4.json").is_file()
+        self.plan_a_status = None
+        title = (
+            "プランEの稼働状況" if self.e_only and not (has_f or has_a) else "各プランの稼働状況"
+        )
         notebook.add(status_tab, text=title)
         self.canvas = canvas = tk.Canvas(status_tab, highlightthickness=0, background=ui.PAGE)
         scrollbar = ttk.Scrollbar(status_tab, orient="vertical", command=canvas.yview)
@@ -552,6 +559,27 @@ class PlanDashboard:
             command=self.open_warning,
         )
         self.banner.pack(fill="x", pady=(0, 12))
+        self.plan_a_button = None
+        if has_a:
+            self.plan_a_button = tk.Button(
+                tab,
+                font=ui.BODY,
+                relief="flat",
+                bd=0,
+                padx=14,
+                pady=7,
+                text="プランA　起動状況を確認中",
+                anchor="w",
+                justify="left",
+                wraplength=730,
+                cursor="hand2",
+                bg=ui.WHITE,
+                fg=ui.INK,
+                activebackground=ui.TINT,
+                activeforeground=ui.TEAL,
+                command=lambda: self.choose_account(plan_a_desktop.KEY),
+            )
+            self.plan_a_button.pack(fill="x", pady=(0, 9))
         self.cells = None
         self.accounts = self.table(
             tab,
@@ -564,7 +592,7 @@ class PlanDashboard:
                 ("mark", "最終評価日", 93),
                 ("entry", "対象寄付日", 93),
             ],
-            height=5 if has_f else 2,
+            height=(5 if has_f else 2) + int(has_a),
             scrollable=not self.e_only,
         )
         self.profit_colours(self.accounts)
@@ -680,7 +708,7 @@ class PlanDashboard:
                 justify="left",
             ).pack(anchor="w", pady=2)
         self.add_holdings(notebook)
-        if self.e_only or has_f:
+        if self.e_only or has_f or has_a:
             from trading_system.candidate_panel import CandidatePanel
 
             self.candidate_panel = CandidatePanel(notebook, project)
@@ -972,7 +1000,9 @@ class PlanDashboard:
         now = datetime.now(JST)
         self.saved_label.set(saved_evening_work(self.project, now, self.last_values[2]))
         self.schedule_label.set(
-            "07:40 寄付前確認　　08:15 プランE日証金判定　　平日22:00 引け処理"
+            "07:45 A資料確認　　08:15 A・E判定　　08:55 A板照合　　22:00 引け処理"
+            if getattr(self, "plan_a_button", None)
+            else "07:40 寄付前確認　　08:15 プランE日証金判定　　平日22:00 引け処理"
             if self.e_only
             else "07:40 寄付前確認　　平日22:00 日足保存・情報取得・引け処理"
         )
@@ -1111,6 +1141,8 @@ class PlanDashboard:
         rec, rec_issue = read_report(self.root / "recovery/latest.json")
         now = datetime.now(JST)
         day = now.date().isoformat()
+        if getattr(self, "plan_a_button", None):
+            self.update_plan_a(summary.get("plans"), now)
         if hasattr(self, "candidate_panel"):
             self.candidate_panel.refresh(now)
         expired = now.time() >= time(9)
@@ -1181,7 +1213,7 @@ class PlanDashboard:
             else:
                 self.accounts.insert("", index, iid=key, values=row, tags=tags)
         rows = max(2, len(self.plans))
-        self.accounts.configure(height=rows if self.cells else min(5, rows))
+        self.accounts.configure(height=rows if self.cells else min(6, rows))
         if not self.accounts.selection() and self.accounts.get_children():
             first = self.accounts.get_children()[0]
             self.accounts.selection_set(first)
@@ -1243,6 +1275,24 @@ class PlanDashboard:
         )
         self.update_overview()
 
+    def update_plan_a(self, plans, at):
+        key = plan_a_desktop.KEY
+        plan = plans.get(key) if isinstance(plans, dict) else None
+        info = plan_a_desktop.view(self.project, plan or {}, at, self.lock_probe)
+        if isinstance(plan, dict):
+            plan["desktop"] = info
+        if info == self.plan_a_status:
+            return
+        self.plan_a_status = info
+        self.plan_a_button.configure(
+            text=f"{plan_a_desktop.TITLE}　｜　{info['label']}　　{info['message']}"
+            f"　　更新 {info['updated']}　›",
+            state="normal" if plan else "disabled",
+            bg=ui.CREAM if info["warn"] else ui.WHITE,
+            fg=ui.WARN if info["warn"] else ui.TEAL,
+            disabledforeground=ui.WARN,
+        )
+
     def scroll_page(self, event):
         if self.notebook.select() != str(self.status_tab):
             return
@@ -1269,6 +1319,7 @@ class PlanDashboard:
             state = self.accounts.set(key, "state")
             if (
                 plan.get("alerts")
+                or plan.get("desktop", {}).get("warn")
                 or display_status(plan)
                 in {
                     "operator_stop",
@@ -1283,7 +1334,12 @@ class PlanDashboard:
                 }
                 or state.startswith("DD")
             ):
-                reason = "／".join(plan.get("alerts") or []) or plan.get("issue") or state
+                reason = (
+                    plan.get("desktop", {}).get("message")
+                    or "／".join(plan.get("alerts") or [])
+                    or plan.get("issue")
+                    or state
+                )
                 self.warnings[key] = f"{ui.short_name(key)}　{reason}"
         count = len(self.warnings)
         if count:
@@ -1445,6 +1501,21 @@ class PlanDashboard:
             + (f"\n{issue}" if issue else "")
             + (f"\n朝の判定根拠　{source}" if source else "")
         )
+        if plan.get("adapter") == "plan_a_r4":
+            info = plan.get("desktop", {})
+            summary = (
+                f"{display_name}　{line[0]}　現物ペーパー専用・実発注なし"
+                f"\n{info.get('message') or issue or '状態を確認中'}"
+                f"\n{info.get('details', '')}"
+                "\n07:45 資料確認　08:15 選定　08:55 板照合　引け後に精算"
+            )
+            if "sessions" in plan:
+                summary += (
+                    f"\n経過 {plan['sessions']}営業日　決済 {plan['closed']}件"
+                    f"　欠測・見送り {plan['missed']}日　最大DD {plan['max_drawdown_pct']:.2f}%"
+                    f"\n現金 {yen(plan['cash'])}　手数料 {yen(plan['fees'])}"
+                    f"　追加の滑り {yen(plan['modeled_slippage'])}"
+                )
         if plan.get("adapter") == "plan_f" and plan.get("coverage_counts"):
             counts = plan["coverage_counts"]
             summary += (

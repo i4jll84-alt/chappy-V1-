@@ -31,6 +31,7 @@ def current(doc, at):
 
 class CandidatePanel:
     def __init__(self, notebook, project):
+        self.project = project
         self.path = root(project)
         self.tab = ttk.Frame(notebook, style="Desk.TFrame", padding=(16, 12))
         notebook.add(self.tab, text="明日の売買候補")
@@ -64,7 +65,7 @@ class CandidatePanel:
                 ("朝の判定", 133),
                 ("確認事項", 408),
             ],
-            5,
+            6,
         )
         self.summary.bind("<<TreeviewSelect>>", self.select_plan)
         self.tip = tk.Label(
@@ -152,6 +153,12 @@ class CandidatePanel:
                 return
             data = read(latest)
             self.doc = data if current(data, at) else {}
+            if self.doc and hasattr(self, "project"):
+                from trading_system.candidate_preview import add_plan_a
+
+                add_plan_a(
+                    self.project, self.doc, read(self.path / self.doc["target"] / "names.json"), at
+                )
             self.render(at)
             status = read(state)
             if status.get("state") == "unavailable" and ts[1] >= ts[0]:

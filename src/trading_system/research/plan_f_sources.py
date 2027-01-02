@@ -26,8 +26,13 @@ class MissingInput(ValueError):
 
 def names(kind, day):
     stamp = date.fromisoformat(day).strftime("%Y%m%d")
-    ep = ENDPOINTS[kind].lstrip("/")
+    ep = endpoint(kind).lstrip("/")
     return f"jq-{kind}-{stamp}", f"{ep}/live/{ep.replace('/', '_')}_{stamp}.csv.gz"
+
+
+def endpoint(kind):
+    # Preserve Plan F's two input kinds and refresh loop.
+    return "/fins/earnings-date" if kind == "earnings-date" else ENDPOINTS[kind]
 
 
 def timestamp(value):
@@ -50,6 +55,8 @@ def restriction(row):
 def parse_day(raw, kind, day):
     is_fin = kind == "summary"
     fields = SUMMARY if is_fin else ["PubDate", "Code", "TSEMrgnRegCls", "PubReason"]
+    if kind == "earnings-date":
+        fields = ["PubDate", "Code", "SchDate", "FQName", "FYE"]
     reader = csv.DictReader(io.StringIO(gzip.decompress(raw).decode("utf-8-sig")), strict=True)
     header = reader.fieldnames or []
     if set(fields) - set(header) or len(header) != len(set(header)):
@@ -60,6 +67,11 @@ def parse_day(raw, kind, day):
             raise ValueError("incomplete row or wrong date")
         if not re.fullmatch("[0-9A-Z]{5}", row["Code"]):
             raise ValueError("invalid code")
+        if kind == "earnings-date":
+            if row["SchDate"] and date.fromisoformat(row["SchDate"]) < date.fromisoformat(day):
+                raise ValueError("scheduled date precedes publication")
+            rows.append({k: row[k] for k in fields})
+            continue
         identity = row["DiscNo"] if is_fin else row["Code"]
         if not identity or identity in seen:
             raise ValueError("duplicate or missing identity")
@@ -71,15 +83,15 @@ def parse_day(raw, kind, day):
         else:
             restriction(row)
         rows.append(row if is_fin else {k: row[k] for k in fields})
-    if not is_fin and not rows:
+    if kind == "margin-alert" and not rows:
         raise ValueError("empty restrictions")
     return rows
 
 
-def _latest(project, kind, day, cutoff):
+def _latest(project, kind, day, cutoff, *, archives=None):
     name, key = names(kind, day)
     versions = []
-    for folder in ARCHIVES:
+    for folder in ARCHIVES if archives is None else archives:
         root = project / folder
         for path in sorted((root / "receipts" / name).glob("*.json")):
             doc = json.loads(path.read_bytes())
@@ -96,7 +108,7 @@ def _latest(project, kind, day, cutoff):
             if (
                 modified > observed
                 or doc.get("url", doc.get("source")) != BULK_URL
-                or doc["endpoint"] != ENDPOINTS[kind]
+                or doc["endpoint"] != endpoint(kind)
                 or doc["object_key"] != key
                 or not re.fullmatch("[a-f0-9]{64}", digest)
                 or doc["file"] != f"raw/{name}/{digest}.csv.gz"
@@ -118,7 +130,7 @@ def _latest(project, kind, day, cutoff):
         raise ValueError("row count")
     return rows, {
         "date": day,
-        "endpoint": ENDPOINTS[kind],
+        "endpoint": endpoint(kind),
         "sha256": digest,
         "receipt": path.relative_to(project).as_posix(),
         "rows": len(rows),
@@ -128,10 +140,10 @@ def _latest(project, kind, day, cutoff):
     }
 
 
-def daily(project, kind, day, cutoff, *, required=True):
-    label = "決算" if kind == "summary" else "信用規制"
+def daily(project, kind, day, cutoff, *, required=True, archives=None):
+    label = "決算予定" if kind == "earnings-date" else "決算" if kind == "summary" else "信用規制"
     try:
-        result = _latest(project, kind, day, cutoff)
+        result = _latest(project, kind, day, cutoff, archives=archives)
     except (
         OSError,
         ValueError,

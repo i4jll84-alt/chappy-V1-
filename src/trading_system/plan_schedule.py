@@ -35,3 +35,8 @@ def run_scheduled_close(project, *, now=None):
                 # An unavailable V receipt must not suppress D or the existing close.
                 print("plan_e_quarter_data", type(exc).__name__)
         plan_e_forward.scheduled(project, now=now)
+        if now is None:
+            from trading_system.research import plan_a_r4
+
+            plan_a_r4.trigger(project, collect=True)
+            plan_a_r4.trigger(project)

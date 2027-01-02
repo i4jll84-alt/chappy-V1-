@@ -148,7 +148,7 @@ class MonitorWorker(threading.Thread):
                     sor_codes = {
                         r["code"]
                         for r in rows
-                        if r["plan"] in IDS
+                        if (r["plan"] in IDS or r["plan"] == "A_R4_M2")
                         and CODE.fullmatch(r["code"])
                         and plan_e_sor.active(now.date().isoformat())
                     }

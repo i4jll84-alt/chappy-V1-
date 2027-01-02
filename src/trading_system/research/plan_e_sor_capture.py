@@ -38,6 +38,14 @@ def targets(project, day):
             continue
         symbols.update(forward.watch_codes(project, day, journal=journal))
         ready &= (book / "sessions" / day / "decision.json").is_file()
+    if (project / "config/plan-a-r4.json").is_file():
+        try:
+            from .plan_a_r4.bridge import watch
+
+            combined, _ = watch(project, day, symbols, limit=50)
+            return combined, ready
+        except Exception:
+            pass  # A must not deprive an E position of the shared quote worker.
     return sorted(symbols), ready
 
 
@@ -50,7 +58,7 @@ def prompt(stop):
         return None
     value = None
     try:
-        window.title("プランE 3口座・SOR模擬売買")
+        window.title("プランA・E　ペーパー口座用の板取得")
         ttk.Label(
             window,
             text="kabuステーションにログインし、板取得用に本番APIパスワードを入力してください。",
@@ -217,7 +225,18 @@ def run(project):
         ]
 
         def stop():
-            return any(p.exists() for p in stops) or clock() >= forward.stamp(day, 15, 32)
+            observed = clock()
+            if (
+                time(8, 15) <= observed.time() < time(9)
+                and (project / "config/plan-a-r4.json").is_file()
+            ):
+                try:
+                    from .plan_a_r4.base import remember_stop
+
+                    remember_stop(project, day, observed)
+                except (OSError, ValueError):
+                    pass
+            return any(p.exists() for p in stops) or observed >= forward.stamp(day, 15, 32)
 
         root.mkdir(parents=True, exist_ok=True)
         count = 0

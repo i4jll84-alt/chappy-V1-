@@ -379,7 +379,9 @@ class Launcher:
         ttk.Label(frame, text="データ取得", style="Desk.TLabel", font=ui.TITLE).pack(anchor="w")
         ttk.Label(
             frame,
-            text="「プログラム開始」で楽天の研究データとプランEの板を取得します。",
+            text="楽天は「プログラム開始」で取得。プランA・Eの板は既存の共通処理で取得します。"
+            if (project / "config/plan-a-r4.json").is_file()
+            else "「プログラム開始」で楽天の研究データとプランEの板を取得します。",
         ).pack(anchor="w", pady=(4, 8))
         preparation = ttk.Frame(frame, style="Desk.TFrame")
         preparation.pack(fill="x", pady=8)
@@ -426,6 +428,7 @@ class Launcher:
         self.morning_vars = {}
         self.morning_future = None
         self.morning_due = 0
+        self.a_receipt = None
         for i, (key, label) in enumerate(LABELS.items()):
             col = 2 * (i % 2)
             ttk.Label(self.morning_frame, text=label, style="Sheet.TLabel").grid(
@@ -867,7 +870,7 @@ class Launcher:
                     else "無期限停止。研究は「プログラム開始」、接続テストは「接続を確認」で再開。"
                 )
                 + (" 無期限停止を維持：" + "、".join(retained) if retained else "")
-                + " プランEと夜の保存は継続します。"
+                + " ペーパー口座と夜の保存は継続します。"
             )
 
     def configure(self):
@@ -942,8 +945,17 @@ class Launcher:
             except Exception:
                 values = {"overall": "読取エラー・要確認"}
             self.morning_future = None
+            self.a_receipt = values.get("a")
             for k, v in self.morning_vars.items():
                 v.set(values.get(k, "—"))
+        a = getattr(getattr(self, "plan_dashboard", None), "plan_a_status", None)
+        if a and "a" in self.morning_vars:
+            extra = (
+                self.a_receipt
+                if self.a_receipt and "板確認" in self.a_receipt and not a["warn"]
+                else a["message"]
+            )
+            self.morning_vars["a"].set(a["label"] + "　" + extra)
         if monotonic() >= self.morning_due:
             self.morning_due = monotonic() + 20
             self.morning_future = self.daily_executor.submit(view, self.project, datetime.now(JST))

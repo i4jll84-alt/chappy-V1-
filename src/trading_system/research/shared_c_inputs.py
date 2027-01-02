@@ -384,6 +384,7 @@ def _public(
     relevant_codes=None,
     unrelated_notes=None,
     other_rights=None,
+    cash_dividends=None,
 ):
     choices = []
     for path in (project / PUBLIC).glob("*/manifest.json"):
@@ -435,7 +436,13 @@ def _public(
     if len(eligible) != 1:
         raise ValueError(f"jpx_ex_rights_signal_publication_missing:{signal}")
     ex_codes = _ex_rights(
-        eligible[0][1], target, signal, relevant_codes, unrelated_notes, other_rights
+        eligible[0][1],
+        target,
+        signal,
+        relevant_codes,
+        unrelated_notes,
+        other_rights,
+        cash_dividends,
     )
     return blocked, ex_codes
 
@@ -495,7 +502,13 @@ class UnknownRights(ValueError):
 
 
 def _ex_rights(
-    body, target, publication, relevant_codes=None, unrelated_notes=None, other_rights=None
+    body,
+    target,
+    publication,
+    relevant_codes=None,
+    unrelated_notes=None,
+    other_rights=None,
+    cash_dividends=None,
 ):
     table = pd.read_excel(io.BytesIO(body), header=None, dtype=object)
     expected = f"{int(publication[:4])}/{int(publication[5:7])}/{int(publication[8:])}公表分"
@@ -553,6 +566,11 @@ def _ex_rights(
             # Finish checking all rows so a candidate cannot mask a held security.
             unknown.append((code, note))
             continue
+        # Cash distributions remain non-dilutive for the existing readers.
+        if cash_dividends is not None and {"配当", "現金配当"}.intersection(
+            re.split(r"[、,，・/／＋+&＆]", note)
+        ):
+            cash_dividends.add(code)
         if "other" in kinds:
             other_rights.setdefault(code, set()).add(note)
             if (

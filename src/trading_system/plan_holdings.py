@@ -15,7 +15,7 @@ from trading_system.plan_performance import performance
 from trading_system.research.daytrade_universe import dated_inputs
 
 JST = ZoneInfo("Asia/Tokyo")
-DISPLAY_ORDER = ("A", "A9", "A10", "B", "C")
+DISPLAY_ORDER = ("A_R4_M2", "A", "A9", "A10", "B", "C")
 
 
 def ordered_accounts(plans):
@@ -114,7 +114,7 @@ def positions(project, key, plan):
                 )
             )
         return result
-    if key in {"C", "F"} or plan.get("adapter") in ("plan_b_v21", "plan_c500"):
+    if key in {"C", "F", "A_R4_M2"} or plan.get("adapter") in ("plan_b_v21", "plan_c500"):
         return [
             dict(
                 plan=key,
@@ -124,7 +124,12 @@ def positions(project, key, plan):
                 entry_price=positive(pos["entry_price"]),
                 acquisition_cost=positive(pos["cost"]),
                 holding_date=plan.get("holdings_date") or plan.get("last_mark"),
-                note="",
+                note=(
+                    f"現物　損切 {pos['stop']:,.2f}円　利確 {pos['target']:,.2f}円　"
+                    f"保有 {pos['age']}営業日"
+                    if key == "A_R4_M2"
+                    else ""
+                ),
             )
             for code, pos in sorted(plan["positions"].items())
         ]
@@ -211,6 +216,8 @@ def holdings_snapshot(project, plans, now):
     specs = present_specs(project)
     if specs:
         ids = {key: label for key, _, _, label in specs}
+        if "A_R4_M2" in plans:
+            ids["A_R4_M2"] = "プランA（R4_M2）"
         if "F" in plans:
             ids["F"] = "プランF（旧ME単体）"
         plans = {key: plans.get(key, {"display_name": label}) for key, label in ids.items()}

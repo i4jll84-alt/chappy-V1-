@@ -874,6 +874,10 @@ def _next_stop(reader, plan, decision, target):
 
 
 def _planned(reader, plan, state, next_day, master):
+    if plan.get("adapter") == "plan_a_r4":
+        from .plan_a_r4 import report as plan_a_report
+
+        return plan_a_report.planned(reader, state, next_day, master)
     if plan.get("adapter") == "plan_f":
         from . import plan_f_report
 
@@ -1052,6 +1056,11 @@ def build_report_packet(project, asof, *, now=None):
     if asof >= plan_f_report.SPEC["start"] and plan_f_report.present(reader.project):
         active["F"] = dict(plan_f_report.SPEC)
         ids = (*ids, "F")
+    from .plan_a_r4 import report as plan_a_report
+
+    if plan_a := plan_a_report.selection(reader, asof):
+        active[plan_a["id"]] = plan_a
+        ids = (*[k for k in ids if k in active], plan_a["id"])
     if set(active) != set(ids):
         raise ReportInputError("active plan registry changed; review report mapping")
     start = min(p["start"] for p in active.values())
@@ -1114,6 +1123,12 @@ def build_report_packet(project, asof, *, now=None):
                 loader = capped_report.account
             elif plan.get("adapter") == "plan_e_cash_first":
                 loader = first_report.account
+            elif plan.get("adapter") == "plan_a_r4":
+                loader = plan_a_report.account
+                row["board_source_note"] = (
+                    "プランA・現物。売買ごとに手数料0.10%と不利な滑り0.10%を想定。"
+                    "板で観測済みの不利な値幅は重複控除しない。実発注なし。"
+                )
             elif plan.get("adapter") == "plan_f":
                 loader = plan_f_report.account
                 row["board_source_note"] = (
@@ -1132,6 +1147,8 @@ def build_report_packet(project, asof, *, now=None):
                 row["issues"].append(
                     f"寄付前の記録欠測 {state['missed']}日。欠測日の新規・決済は未執行"
                 )
+            if key == "A_R4_M2" and state.get("missed"):
+                row["issues"].append(f"寄付前の欠測・見送り {state['missed']}日。後付け買いなし")
             holdings = _holdings(state, plan, prices, master, asof)
             for trade in closed:
                 trade["name"] = (
@@ -1157,6 +1174,23 @@ def build_report_packet(project, asof, *, now=None):
                     )
                 )
             same(cumulative, state["realized"], "closed PnL and account realized mismatch")
+            if key == "A_R4_M2":
+                # This account can trade on its start date. The preceding close
+                # is a benchmark only, never a simulated day in the A ledger.
+                prior = max(d for d in sessions if d < plan["start"])
+                base = topix.get(prior) or _topix(reader, [prior], now)[prior]
+                for point in curve:
+                    point["topix_equity"] = plan["capital"] * point["topix_close"] / base
+                curve.insert(
+                    0,
+                    dict(
+                        date=prior,
+                        equity=plan["capital"],
+                        realized_pnl=0,
+                        topix_close=base,
+                        topix_equity=plan["capital"],
+                    ),
+                )
             next_status = "complete"
             try:
                 planned, no_buy_reason, decision = _planned(reader, plan, state, next_day, master)
@@ -1221,7 +1255,8 @@ def build_report_packet(project, asof, *, now=None):
                 row.update({field: state[field] for field in CAP_FIELDS if field in state})
             row.update(
                 status="complete"
-                if next_status == "complete" and not (key == "F" and state.get("missed"))
+                if next_status == "complete"
+                and not (key in ("F", "A_R4_M2") and state.get("missed"))
                 else "partial",
                 history_status="complete",
                 next_plan_status=next_status,

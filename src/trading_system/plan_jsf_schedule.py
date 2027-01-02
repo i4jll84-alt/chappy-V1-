@@ -396,6 +396,13 @@ def scheduled(project, clock=lambda: datetime.now(policy.JST)):
             except Exception as exc:
                 # Preserve the JSF result even if the independent F check cannot be logged.
                 print(json.dumps({"plan_f_check_error": type(exc).__name__}))
+        from trading_system.research import plan_a_r4
+
+        current = clock().time()
+        if time(7, 40) <= current < time(8, 6):
+            plan_a_r4.trigger(project, clock=clock, collect=True)
+        elif current >= time(8, 15):
+            plan_a_r4.trigger(project, clock=clock)
 
 
 if __name__ == "__main__":

@@ -133,6 +133,17 @@ def brief_status(report):
     """Project the saved status only. Keep missing, null and false observations distinct."""
     fields = (
         "version",
+        "paper_only",
+        "sessions",
+        "closed",
+        "missed",
+        "preview_target",
+        "preview_at",
+        "gate_at",
+        "last_session",
+        "preview_count",
+        "preview_complete",
+        "preview_issue",
         "display_name",
         "checked_at",
         "first_unresolved",
@@ -504,9 +515,17 @@ def main(argv=None):
         plan_e_forward.scheduled(opts.project)
     elif opts.list:
         result = {"plans": catalog(opts.project)}
+        from trading_system.research import plan_a_r4
+
+        if plan_a_r4.present(opts.project):
+            result["plans"].append(dict(plan_a_r4.SPEC))
     else:
         path = opts.project / "data/plan-forward/summary.json"
         result = read(path) if path.exists() else {"status": "not_started", "plans": {}}
+    if opts.due or opts.catch_up or opts.evening_check:
+        from trading_system.research import plan_a_r4
+
+        plan_a_r4.trigger(opts.project)
     if opts.status or opts.status_brief or opts.due:
         include_plan_e(opts.project / "data/plan-forward", result)
     if opts.status_brief:

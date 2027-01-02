@@ -88,4 +88,8 @@ def snapshots(project):
             )
     if plan_f_report.present(project):
         results["F"] = plan_f_report.snapshot(project)
+    from trading_system.research import plan_a_r4
+
+    if plan_a_r4.present(project):
+        results[plan_a_r4.KEY] = plan_a_r4.status(project)
     return results

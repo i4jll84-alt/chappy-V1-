@@ -418,7 +418,9 @@ def snapshot(project, moment=None, *, active=None):
             result["readiness"] = dict(
                 state="attention", due=["unverified"], labels={"overall": "要確認・記録不明"}
             )
-        due = result["readiness"]["due"]
+        # Plan A is local-only. Keep its status in readiness for the desktop,
+        # without feeding it into the shared alert and recovery service.
+        due = [key for key in result["readiness"]["due"] if key != "a"]
         # Keep an explicit healthy entry so an earlier warning can be closed.
         result["components"]["paper"] = {"issues": due}
         result["issues"].extend("paper:" + key for key in due)
@@ -624,6 +626,10 @@ def main(argv=None):
         "--inspect", action="store_true", help="Read health only; no recovery or schedule changes"
     )
     args = parser.parse_args(argv)
+    if not args.inspect and walltime(8, 55) <= now().time() < walltime(9):
+        from trading_system.research import plan_a_r4
+
+        plan_a_r4.trigger(args.project)
     try:
         from trading_system.health_alerts import process
 

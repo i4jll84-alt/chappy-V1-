@@ -16,6 +16,7 @@ from trading_system.research.plan_f_sources import (
     BULK_URL,
     ENDPOINTS,
     daily,
+    endpoint,
     names,
     parse_day,
     timestamp,
@@ -81,7 +82,7 @@ def save_object(root, client, kind, day, entry, clock):
     observed = clock()
     doc = dict(
         url=BULK_URL,
-        endpoint=ENDPOINTS[kind],
+        endpoint=endpoint(kind),
         object_key=key,
         last_modified=modified.isoformat(),
         downloaded_at=observed.isoformat(),

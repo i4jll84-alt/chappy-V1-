@@ -14,6 +14,7 @@ from trading_system.storage.store import atomic_write
 PROJECT = Path(__file__).resolve().parents[2]
 JST = ZoneInfo("Asia/Tokyo")
 LABELS = {
+    "A_R4_M2": "A 増配品質",
     "E_v2": "E 現物",
     "E_v3": "E 信用",
     "E_v3_cap980": "E 信用 cap980",
@@ -331,7 +332,28 @@ def report(project, signal, target, at, early, night, names):
             early=count(first), night=count(last), formal=status, notes=" ／ ".join(notes)
         )
         result["rows"].extend(compare(account, first, last, decision, names))
+    add_plan_a(project, result, names, at)
     return result
+
+
+def add_plan_a(project, result, names, at):
+    """Overlay the separate A preview without altering sealed E and F receipts."""
+    from trading_system.research import plan_a_r4
+
+    key = plan_a_r4.KEY
+    if not result or not plan_a_r4.present(project) or result["target"] < plan_a_r4.START:
+        return
+    try:
+        from trading_system.research.plan_a_r4.bridge import summary
+
+        info, rows = summary(project, result["signal"], result["target"], at, names, compare, count)
+    except Exception:
+        info, rows = (
+            dict(early="未確認", night="未確認", formal="確認待ち", notes="Aの記録を確認"),
+            [],
+        )
+    result["accounts"] = {key: info, **{k: v for k, v in result["accounts"].items() if k != key}}
+    result["rows"] = rows + [r for r in result["rows"] if r["account"] != key]
 
 
 def snapshot(folder, stage, signal, target, at):
@@ -442,6 +464,9 @@ def run(project=PROJECT, *, clock=now, builder=None):
 
 def main():
     try:
+        from trading_system.research import plan_a_r4
+
+        plan_a_r4.trigger(PROJECT)
         result = run()
     except Exception as exc:
         result = dict(state="unavailable", error=type(exc).__name__)

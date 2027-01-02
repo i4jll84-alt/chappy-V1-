@@ -13,6 +13,7 @@ LABELS = {
     "kabu": "研究用の板",
     "jsf": "日証金",
     "daily": "J-Quants 日足",
+    "a": "プランA（R4_M2）",
     "e": "プランE",
     "f": "プランF",
     "board": "E対象の板",
@@ -229,6 +230,14 @@ def readiness(project, at, components):
         e_ok and count == len(codes) and (not n or codes),
         "08:35",
     )
+    if day >= "2027-01-04" and (project / "config/plan-a-r4.json").is_file():
+        try:
+            from trading_system.research.plan_a_r4.bridge import morning
+
+            ok, message = morning(project, day, at, signal, boards)
+        except Exception:
+            ok, message = False, "判定記録を確認"
+        check("a", message, message, ok, "08:35")
     state = "attention" if due else "waiting" if waiting else "ready"
     labels["overall"] = {
         "attention": "要確認",

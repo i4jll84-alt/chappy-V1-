@@ -1,0 +1,15 @@
+{
+  "id": "A_R4_M2",
+  "label": "プランA（R4_M2・増配品質）",
+  "version": "a-r4-m2-cash-20270104-v1",
+  "start": "2027-01-04",
+  "capital": 10000000,
+  "fee": 0.001,
+  "slip": 0.001,
+  "lot": 100,
+  "paper_only": true,
+  "live_orders": false,
+  "margin": false,
+  "discord": false,
+  "policy_sha256": "ff01a7c62b99987631d69a9b00bbefb8cb02a085eca3497517f180bceb87f703"
+}
