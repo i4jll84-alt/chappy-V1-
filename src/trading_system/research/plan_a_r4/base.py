@@ -11,12 +11,12 @@ from trading_system.storage.store import atomic_write
 JST = ZoneInfo("Asia/Tokyo")
 KEY = "A_R4_M2"
 NAME = "プランA（R4_M2・増配品質）"
-VERSION = "a-r4-m2-cash-20270104-v1"
+VERSION = "a-r4-m2-cash-20270104-v2"
 START = "2027-01-04"
-INITIAL = 10_000_000
+INITIAL = 5_000_000
 CONFIG = "config/plan-a-r4.json"
 POLICY = "data/plan-forward/engines/A_R4_M2/policy.json"
-CONFIG_HASH = "8e11e4b8c6a521df537bf26e34eae62d945e94304313a70896d7434e4ce38f8e"
+CONFIG_HASH = "cb758223f6c74ed7a3b140e3e3a9f3dd2e6224d2a790003220a53c1e37d12c58"
 SPEC = dict(
     id=KEY,
     adapter="plan_a_r4",
@@ -78,6 +78,8 @@ def settings(project):
     cfg = read(project / CONFIG)
     if (
         seal(cfg) != CONFIG_HASH
+        or cfg.get("version") != VERSION
+        or cfg.get("capital") != INITIAL
         or cfg.get("paper_only") is not True
         or cfg.get("live_orders") is not False
     ):

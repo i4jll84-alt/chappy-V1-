@@ -45,7 +45,7 @@ NEXT = "2027-01-05"
 CODE = "12340"
 CFG = dict(
     hold_limit=5,
-    slot_frac=0.06,
+    slot_frac=0.12,  # Synthetic 600,000 yen slot to exercise partial fills on 500 shares.
     adv_frac=0.01,
     risk_frac=0.03,
     fee=0.001,
@@ -223,6 +223,8 @@ def book(tmp_path, monkeypatch):
 def test_spec_paper_guard_and_private_parameters(tmp_path):
     conf = read(Path(__file__).resolve().parents[1] / base.CONFIG)
     assert seal(conf) == base.CONFIG_HASH
+    assert conf["version"] == VERSION
+    assert conf["capital"] == base.INITIAL == 5_000_000
     assert conf["paper_only"] and not conf["live_orders"] and not conf["margin"]
     assert conf["fee"] == conf["slip"] == 0.001
     assert KEY != "A" and START == "2027-01-04"
@@ -231,6 +233,9 @@ def test_spec_paper_guard_and_private_parameters(tmp_path):
     with pytest.raises(ValueError, match="frozen_policy"):
         base.settings(tmp_path)
     save(tmp_path / base.CONFIG, dict(conf, live_orders=True))
+    with pytest.raises(ValueError, match="configuration_changed"):
+        base.settings(tmp_path)
+    save(tmp_path / base.CONFIG, dict(conf, capital=10_000_000))
     with pytest.raises(ValueError, match="configuration_changed"):
         base.settings(tmp_path)
     for path in Path(base.__file__).parent.glob("*.py"):
@@ -308,6 +313,27 @@ def test_published_undetermined_date_and_future_record():
     assert not sources.earnings_guard(schedule, f, DAY, [NEXT, "2027-01-06", "2027-01-07"], CFG)
     with pytest.raises(ValueError):
         plan_f_sources.parse_day(raw, "earnings-date", DAY)
+
+
+def test_five_million_opening_balance_and_lot_limits(book):
+    row = forward.snapshot(book)
+    assert row["status"] == "waiting_first_gate"
+    assert row["cash"] == row["nav"] == row["peak"] == 5_000_000
+    assert row["capital"] == row["initial_capital"] == 5_000_000
+    assert row["sessions"] == row["closed"] == row["reserved_cash"] == row["realized"] == 0
+    assert not row["positions"] and row["max_drawdown_pct"] == 0
+    terms = read(root(book) / "enrollment.json")
+    assert terms["spec"] == base.SPEC and terms["config_hash"] == base.CONFIG_HASH
+    cfg = dict(CFG, slot_frac=0.06)
+    signals = [proposal(), dict(proposal("55550"), close=3000)]
+    decision = risk.decide(sample_inputs(signals), risk.initial(), cfg)
+    assert [order["order_qty"] for order in decision["orders"]] == [200]
+    assert decision["reserved_cash"] == pytest.approx(300_000)
+    assert [(r["code"], r["reason"]) for r in decision["rejected"]] == [
+        ("55550", "LOT_OR_CAP_SHORTAGE")
+    ]
+    save(root(book) / "status.json", dict(row, capital=10_000_000))
+    assert forward.snapshot(book)["status"] == "needs_review"
 
 
 def test_rank_caps_risk_and_cash():
@@ -429,7 +455,7 @@ def test_split_and_unknown_action(verified):
     )
     pos = result["state"]["positions"][CODE]
     assert (pos["shares"], pos["target"], pos["stop"]) == (1000, 530, 490)
-    assert result["state"]["nav"] == pytest.approx(9999000)
+    assert result["state"]["nav"] == pytest.approx(base.INITIAL - 1000)
     bad = replay(held(), [], bar(AdjFactor=0.73))
     assert bad["state"]["halt_active"] and bad["state"]["reviews"]
     pending = held(paper_reserved_qty=200)
@@ -536,7 +562,7 @@ def test_full_day_with_real_format_gate_and_idempotent_replay(book):
     result = forward.run(book, lambda: moment(18, 5))
     assert result["sessions"] == 1 and result["positions"][CODE]["shares"] == 300
     assert result["last_mark"] == DAY and result["next_entry"] == NEXT
-    assert result["nav"] == pytest.approx(9999700)
+    assert result["nav"] == pytest.approx(base.INITIAL - 300)
     assert result["status"] == "settled"
     assert plan_holdings.positions(book, KEY, result)[0]["entry_date"] == DAY
     saved = read(session / "close.json")
@@ -656,7 +682,7 @@ def test_stopped_or_missing_signals_do_not_erase_held_exits():
 
 def test_halt_drawdown_and_nonswitching_gate():
     state = risk.initial()
-    state.update(cash=8700000, closed=30, sessions=60)
+    state.update(cash=base.INITIAL * 0.87, closed=30, sessions=60)
     account.finish(state, DAY, [])
     assert state["halt_active"] and state["sample_ready"] and state["paper_only"]
     assert not state["ready_for_review"]
@@ -786,7 +812,7 @@ def test_first_day_v1_report_includes_previous_close_and_actual_holdings(book, m
     row = packet["plans"][KEY]
     assert row["status"] == "complete", row["issues"]
     assert [p["date"] for p in row["realized_curve"]] == [SIGNAL, DAY]
-    assert row["realized_curve"][-1]["topix_equity"] == 10100000
+    assert row["realized_curve"][-1]["topix_equity"] == pytest.approx(base.INITIAL * 1.01)
     assert row["nav"] == result["nav"] and row["holdings"][0]["shares"] == 300
     assert row["unrealized_jpy"] == pytest.approx(-300)
     assert row["fees"] == pytest.approx(600)
